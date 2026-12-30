@@ -100,3 +100,11 @@ This is a route-binding gap in Produck's hosted router, not a GitHub permission 
 - The same connected account reads Actions runs, job logs and file contents, and creates branches, commits and PRs, through Produck's app tools.
 
 Produck's dashboard also offers a custom service connection with a bearer token. It has not been tested here.
+
+## Produck-driven workspace additions
+
+Live mode can load up to 5 GitHub repositories and 10 failed runs on demand through Produck. Integrations includes an on-demand manifest audit: GitHub file retrieval plus OSV checks for at most 10 unique exact Python pins. Existing live repair stages continue through Produck (hosted router or explicitly configured Produck app bridge). No raw GitHub-token transport is added.
+
+Investigations record logical provider operations, transport, outcome and timing, with a downloadable evidence report. Counts are not billed credits and exclude internal retry attempts. Demo reports are explicitly simulated. Reports exclude raw source and logs. Run records remain in memory and are lost on restart.
+
+These controls fail visibly if the relevant GitHub route remains connect_required. Adding features does not resolve hosted connection binding. No automatic polling or deliberate credit consumption is implemented.

@@ -7,3 +7,5 @@ main{width:calc(100% - 224px)}.page-content{width:100%}header>div:first-child{mi
 @media(max-width:600px){main{width:100%}.navitem{font-size:11px}.topbar{font-size:10px}header p{font-size:12px}.stats label{font-size:11px}.pill{flex-shrink:1}.paneltop p{font-size:11px}.formrow{grid-template-columns:1fr 1fr}footer{font-size:10px}}
 
 .page-content{margin:0;max-width:1360px}
+
+.live-catalog{display:grid;gap:10px;margin-top:15px;padding-top:15px;border-top:1px solid var(--line)}.live-catalog .secondary{margin:0!important}.live-catalog select{width:100%;min-width:0}.live-catalog p{margin:0}.integration-setup+.routepanel input{margin-top:15px}

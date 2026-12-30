@@ -2,8 +2,10 @@
 import base64
 import json
 import re
+import time
 
 ROUTES = {
+    "repos": "github:get:/user/repos",
     "runs": "github:get:/repos/{owner}/{repo}/actions/runs",
     "jobs": "github:get:/repos/{owner}/{repo}/actions/runs/{run_id}/jobs",
     "logs": "github:get:/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
@@ -30,10 +32,11 @@ APP_TOOLS = {
 
 
 class GitHubFlow:
-    def __init__(self, router, decode, error, apps=None, on_call=None):
+    def __init__(self, router, decode, error, apps=None, on_call=None, on_event=None):
         self.router, self.decode, self.error = router, decode, error
         self.apps, self.on_call = apps, on_call
         self.auth = {}
+        self.on_event = on_event
 
     async def discover(self):
         """Ask Produck search for each route's caller-specific auth_status."""
@@ -51,6 +54,40 @@ class GitHubFlow:
         return "app" if kind in APP_TOOLS and self.apps and self.apps.available else None
 
     async def call(self, kind, params=None, body=None, query=None):
+        started=time.monotonic()
+        try:
+            result=await self._call(kind,params,body,query)
+        except Exception:
+            if self.on_event:self.on_event({"operation":kind,"route":ROUTES[kind],"transport":self.transport(kind),"outcome":"failed","elapsed_ms":round((time.monotonic()-started)*1000)})
+            raise
+        if self.on_event:self.on_event({"operation":kind,"route":ROUTES[kind],"transport":self.transport(kind),"outcome":"ok","elapsed_ms":round((time.monotonic()-started)*1000)})
+        return result
+
+    async def repositories(self):
+        data=await self.call("repos",query={"per_page":5,"sort":"updated"})
+        rows=data if isinstance(data,list) else data.get("repositories",[])
+        return [{"name":r["full_name"],"private":r.get("private",False)} for r in rows]
+
+    async def failed_runs(self,repo):
+        owner,name=repo.split("/")
+        data=await self.call("runs",{"owner":owner,"repo":name},query={"status":"failure","per_page":10})
+        return [{k:r.get(k) for k in ("id","name","head_sha","head_branch","conclusion","html_url","created_at")} for r in data.get("workflow_runs",[])]
+
+    async def audit_dependencies(self,repo,ref):
+        owner,name=repo.split("/")
+        file=await self.call("file",{"owner":owner,"repo":name,"path":"requirements.txt"},query={"ref":ref})
+        if not isinstance(file,dict) or file.get("encoding")!="base64" or not file.get("sha"):
+            raise self.error("Dependency audit requires a complete base64 manifest and SHA")
+        text=base64.b64decode(file["content"]).decode("utf-8")
+        if len(text)>100_000:raise self.error("Manifest exceeds audit size limit")
+        pins=list(dict.fromkeys(re.findall(r"(?m)^([A-Za-z0-9_.-]+)==([A-Za-z0-9_.+-]+)\s*$",text)))
+        results=[]
+        for package,version in pins[:10]:
+            check=await self.advisories(package,version)
+            results.append({"package":package,"version":version,"advisory_ids":[a.get("id") for a in check["advisories"]]})
+        return {"repo":repo,"ref":ref,"manifest_sha":file["sha"],"results":results,"checked":len(results),"total_pinned":len(pins),"limit":10,"note":"Exact pins only, at most 10 unique versions. Unpinned requirements and transitive dependencies are not checked. OSV reports known advisories, not malware safety."}
+
+    async def _call(self, kind, params=None, body=None, query=None):
         via = self.transport(kind)
         if via is None:
             raise self.error(f"Produck marks {ROUTES[kind]} as connect_required for this API key, and Produck's app "

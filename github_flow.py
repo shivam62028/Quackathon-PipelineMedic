@@ -1,21 +1,25 @@
 """Built-in GitHub + OSV workflow through Produck; no operator snippets."""
 import base64
+import hashlib
 import json
 import re
 
 ROUTES = {
+    "account": "github:get:/user",
     "runs": "github:get:/repos/{owner}/{repo}/actions/runs",
     "jobs": "github:get:/repos/{owner}/{repo}/actions/runs/{run_id}/jobs",
     "logs": "github:get:/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
     "file": "github:get:/repos/{owner}/{repo}/contents/{path}",
     "commit": "github:get:/repos/{owner}/{repo}/commits/{ref}",
     "compare": "github:get:/repos/{owner}/{repo}/compare/{basehead}",
+    "pulls": "github:get:/repos/{owner}/{repo}/pulls",
     "branch": "github:post:/repos/{owner}/{repo}/git/refs",
     "write": "github:put:/repos/{owner}/{repo}/contents/{path}",
     "pr": "github:post:/repos/{owner}/{repo}/pulls",
     "osv": "osv:post:/v1/query",
 }
 WRITES = ("branch", "write", "pr")
+REQUIRED = tuple(kind for kind in ROUTES if kind != "account")  # "account" only cross-checks identities.
 
 # The same operations as Produck app tools. Argument names match GitHub's REST parameters.
 APP_TOOLS = {
@@ -28,12 +32,44 @@ APP_TOOLS = {
     "pr": "GITHUB_CREATE_A_PULL_REQUEST",
 }
 
+# JavaScript run inside hosted execute, so only the needed fields come back. Produck cuts a provider
+# body at 50,000 characters BEFORE this runs, so projection cannot rescue a cut body: the request
+# itself must be small (per_page), and body_truncated is still checked first.
+PROJECT = {
+    "account": "({login:b.login})",
+    "runs": "({total_count:b.total_count,workflow_runs:b.workflow_runs.map(r=>({id:r.id,name:r.name,event:r.event,"
+            "status:r.status,conclusion:r.conclusion,html_url:r.html_url}))})",
+    "jobs": "({total_count:b.total_count,jobs:b.jobs.map(j=>({id:j.id,name:j.name,status:j.status,conclusion:j.conclusion,"
+            "head_sha:j.head_sha,head_branch:j.head_branch,workflow_name:j.workflow_name}))})",
+    "logs": "b",
+    "file": "({sha:b.sha??null,encoding:b.encoding??null,content:b.content??null,size:b.size??null})",
+    "commit": "({sha:b.sha,message:b.commit.message,parents:b.parents.map(p=>p.sha)})",
+    "compare": "({total_commits:b.total_commits??null,behind_by:b.behind_by??null,files:b.files.map(f=>({filename:f.filename}))})",
+    "pulls": "b.map(p=>({number:p.number,html_url:p.html_url,head_sha:p.head.sha}))",
+    "branch": "({ref:b.ref,sha:b.object.sha})",
+    "write": "({commit:{sha:b.commit.sha}})",
+    "pr": "({number:b.number,html_url:b.html_url})",
+    "osv": "({vulns:(b.vulns||[]).map(v=>({id:v.id,summary:v.summary})),next_page_token:b.next_page_token})",
+}
+PAGE = {"runs": 3, "jobs": 5}  # One workflow run is about 14,000 characters.
+MAX_ITEMS = 100
+
+
+def full_sha(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{40}", value))
+
 
 class GitHubFlow:
     def __init__(self, router, decode, error, apps=None, on_call=None):
         self.router, self.decode, self.error = router, decode, error
         self.apps, self.on_call = apps, on_call
         self.auth = {}
+        self.discovery = None
+
+    def fail(self, message, stage="execution", ambiguous=False):
+        exc = self.error(message)
+        exc.stage, exc.ambiguous = stage, ambiguous
+        return exc
 
     async def discover(self):
         """Ask Produck search for each route's caller-specific auth_status."""
@@ -42,7 +78,25 @@ class GitHubFlow:
         routes = self.decode(await self.router.call("search", code, retry=True))
         kinds = {route: kind for kind, route in ROUTES.items()}
         self.auth = {kinds[r["routeId"]]: r.get("auth_status") for r in routes if r.get("routeId") in kinds}
+        self.discovery = routes
         return routes
+
+    async def check_accounts(self):
+        """Refuse to mix two GitHub accounts: hosted routes and app tools must share one."""
+        if not self.apps:
+            return None
+        await self.apps.check()
+        if not self.apps.available:
+            return None
+        try:
+            login = (await self.call("account")).get("login")
+        except Exception as exc:
+            if getattr(exc, "stage", None) != "authorization": raise
+            return self.apps.account  # No GitHub account on the hosted side, so nothing can conflict.
+        if login != self.apps.account:
+            raise self.fail(f"Produck's hosted routes use GitHub account {login}, but its app tools use "
+                            f"{self.apps.account}. Connect the same account to both.", "authorization")
+        return login
 
     def transport(self, kind):
         """hosted, app or None. An undiscovered route is tried on the hosted router."""
@@ -53,32 +107,51 @@ class GitHubFlow:
     async def call(self, kind, params=None, body=None, query=None):
         via = self.transport(kind)
         if via is None:
-            raise self.error(f"Produck marks {ROUTES[kind]} as connect_required for this API key, and Produck's app "
-                             "tools are not available here. Install and link the Produck plugin, or ask Produck to "
-                             "bind the connected GitHub account to this route.")
+            why = getattr(self.apps, "problem", None) or "No Produck app tool covers it."
+            raise self.fail(f"Produck marks {ROUTES[kind]} as connect_required for this API key, and the app-tool "
+                            f"transport cannot serve it. {why}", "authorization")
         if via == "app":
             data = await self._app_call(kind, {**(params or {}), **(query or {}), **(body or {})})
         else:
             data = await self._hosted_call(kind, params, body, query)
+        self._require_complete(kind, data)
         if self.on_call:
             self.on_call(kind, "hosted execute · " + ROUTES[kind] if via == "hosted" else "Produck app tool · " + APP_TOOLS[kind])
         return data
+
+    def _require_complete(self, kind, data):
+        """Check the evidence itself, not only the transport's own truncation flag."""
+        if kind == "file" and isinstance(data, dict) and "content" in data:
+            if data.get("encoding") != "base64" or not isinstance(data["content"], str):
+                raise self.fail("GitHub did not return the file contents (too large, or not a file).", "evidence")
+            raw = base64.b64decode(data["content"], validate=False)
+            if hashlib.sha1(b"blob %d\0" % len(raw) + raw).hexdigest() != data.get("sha"):
+                raise self.fail("File contents do not match their Git SHA; refusing to act on partial data.", "evidence")
+        elif kind == "write" and not full_sha(((data or {}).get("commit") or {}).get("sha")):
+            raise self.fail("The write returned no commit SHA.", "evidence", ambiguous=True)
+        elif kind == "pr" and not ((data or {}).get("number") and data.get("html_url")):
+            raise self.fail("The pull request response has no number or URL.", "evidence", ambiguous=True)
 
     async def _hosted_call(self, kind, params, body, query):
         args = {"route_id": ROUTES[kind]}
         if params: args["path_params"] = params
         if body is not None: args["body"] = body
         if query: args["query"] = query
-        data = self.decode(await self.router.call("execute", "async () => await produck.call(" + json.dumps(args) + ")",
-                                                  retry=kind not in WRITES))
+        code = ("async () => {const r=await produck.call(" + json.dumps(args) + ");const b=r.body;"
+                "const out={status:r.status,body_truncated:!!r.body_truncated,body:null};"
+                "if(r.status>=400){const m=b&&(b.message||b.error);out.message=(typeof m==='string'?m:JSON.stringify(m||'')).slice(0,200);}"
+                "else if(r.status<300&&!r.body_truncated){out.body=" + PROJECT[kind] + ";}return out;}")
+        data = self.decode(await self.router.call("execute", code, retry=kind not in WRITES))
         if not isinstance(data, dict) or not isinstance(data.get("status"), int):
-            raise self.error("Provider response lacks HTTP status")
-        if data["status"] >= 400:
-            raise self.error("Provider HTTP " + str(data["status"]))
-        if data["status"] >= 300:
-            raise self.error("Provider returned a redirect; log download is not supported by this router route")
+            raise self.fail("Provider response lacks HTTP status", ambiguous=True)
+        status = data["status"]
+        if status >= 400:
+            why = f": {data['message']}" if data.get("message") else ""
+            raise self.fail(f"Provider HTTP {status}{why}", "authorization" if status in (401, 403) else "execution", status >= 500)
+        if status >= 300:
+            raise self.fail("Provider returned a redirect; log download is not supported by this router route")
         if data.get("body_truncated"):
-            raise self.error("Produck truncated the provider response; refusing to act on partial data")
+            raise self.fail("Produck truncated the provider response; refusing to act on partial data", "evidence", ambiguous=True)
         return data.get("body")
 
     async def _app_call(self, kind, args):
@@ -87,33 +160,51 @@ class GitHubFlow:
             # the repair branch exists and still holds the inspected file first.
             current = await self._app_call("file", {k: args[k] for k in ("owner", "repo", "path")} | {"ref": args["branch"]})
             if current.get("sha") != args["sha"]:
-                raise self.error("Repair branch does not hold the inspected file; nothing was written")
+                raise self.fail("Repair branch does not hold the inspected file; nothing was written", "publication")
         data = await self.apps.run(APP_TOOLS[kind], args)
         if not isinstance(data, dict):
-            raise self.error(f"{APP_TOOLS[kind]} returned an unexpected shape")
+            raise self.fail(f"{APP_TOOLS[kind]} returned an unexpected shape", "evidence", ambiguous=True)
         if kind == "file":
             data = data.get("content")
-            if not isinstance(data, dict): raise self.error("Expected one repository file")
+            if not isinstance(data, dict): raise self.fail("Expected one repository file", "evidence")
         elif kind == "logs":
             data = data.get("details")
         return data
 
+    async def _pages(self, kind, params, query, key):
+        """Every item of a list, in pages small enough to arrive whole."""
+        size, page, found = PAGE[kind], 1, []
+        while True:
+            try:
+                data = await self.call(kind, params, query={**query, "per_page": size, "page": page})
+            except Exception as exc:
+                if getattr(exc, "stage", None) != "evidence" or size == 1: raise
+                size, page, found = 1, 1, []
+                continue
+            items, total = data.get(key) or [], data.get("total_count")
+            found += items
+            if len(found) >= total if total is not None else len(items) < size:
+                return found
+            if not items or len(found) >= MAX_ITEMS:
+                raise self.fail(f"Only {len(found)} of {total} {key} could be read; refusing to act on partial data", "evidence")
+            page += 1
+
     async def investigate(self, repo, run_id, path):
         owner, name = repo.split("/")
         scope = {"owner": owner, "repo": name}
-        discovery = await self.discover()
-        jobs = await self.call("jobs", {**scope, "run_id": int(run_id)})
-        failed = [j for j in jobs.get("jobs", []) if j.get("conclusion") == "failure"]
-        if not failed: raise self.error("No failed job found in the selected run")
+        discovery = self.discovery or await self.discover()
+        jobs = await self._pages("jobs", {**scope, "run_id": int(run_id)}, {}, "jobs")
+        failed = [j for j in jobs if j.get("conclusion") == "failure"]
+        if not failed: raise self.fail("No failed job found in the selected run", "evidence")
         job = failed[0]
         logs = await self.call("logs", {**scope, "job_id": job["id"]})
         if isinstance(logs, dict): logs = logs.get("logs") or logs.get("content")
-        if not isinstance(logs, str): raise self.error("Job logs were not returned as text")
+        if not isinstance(logs, str) or not logs.strip(): raise self.fail("Job logs were not returned as text", "evidence")
         file = await self.call("file", {**scope, "path": path}, query={"ref": job["head_sha"]})
-        if not isinstance(file, dict) or file.get("encoding") != "base64":
-            raise self.error("Expected a base64 GitHub file response")
+        if not isinstance(file, dict) or file.get("encoding") != "base64" or not isinstance(file.get("content"), str):
+            raise self.fail("Expected a base64 GitHub file response", "evidence")
         content = base64.b64decode(file["content"], validate=False).decode("utf-8")
-        if not file.get("sha"): raise self.error("Repository file SHA missing")
+        if not file.get("sha"): raise self.fail("Repository file SHA missing", "evidence")
         advisories = []
         for package, version in re.findall(r"(?m)^([A-Za-z0-9_.-]+)==([A-Za-z0-9_.+-]+)\s*$", content)[:5]:
             advisories.append(await self.advisories(package, version))
@@ -124,13 +215,33 @@ class GitHubFlow:
     async def advisories(self, package, version):
         """Known OSV advisories for one exact version. This is not a malware scan."""
         result = await self.call("osv", body={"package": {"name": package, "ecosystem": "PyPI"}, "version": version})
-        return {"package": package, "version": version, "advisories": (result or {}).get("vulns", [])}
+        if not isinstance(result, dict) or result.get("next_page_token"):
+            raise self.fail(f"OSV returned an incomplete advisory list for {package} {version}", "evidence")
+        return {"package": package, "version": version, "advisories": result.get("vulns") or []}
 
-    async def commit_summary(self, repo, sha):
+    async def commit_summary(self, repo, ref):
+        """One commit. per_page limits the file list, which is what makes this response large."""
         owner, name = repo.split("/")
-        data = await self.call("commit", {"owner": owner, "repo": name, "ref": sha})
-        return {"sha": data["sha"], "message": data["commit"]["message"].splitlines()[0],
-                "files": [f["filename"] for f in data.get("files", [])]}
+        data = await self.call("commit", {"owner": owner, "repo": name, "ref": ref}, query={"per_page": 1})
+        if not isinstance(data, dict) or not full_sha(data.get("sha")):
+            raise self.fail("Commit response has no full SHA", "evidence")
+        if full_sha(ref) and data["sha"] != ref:
+            raise self.fail("GitHub returned a different commit than the one requested", "evidence")
+        return {"sha": data["sha"], "message": (data.get("message") or "").split("\n")[0], "parents": data.get("parents") or []}
+
+    async def _write_once(self, label, branch, action, confirm):
+        """Send a write once. If its response is lost, read GitHub to learn what happened; never repeat it."""
+        try:
+            return await action
+        except Exception as exc:
+            if not getattr(exc, "ambiguous", False): raise
+            try:
+                settled = await confirm()
+            except Exception:
+                settled = None
+            if settled: return settled
+            raise self.fail(f"Outcome unknown: {label} was sent, but no usable response came back ({exc}) and GitHub does not "
+                            f"confirm it. Inspect branch {branch} before trying again.", "publication", ambiguous=True) from exc
 
     async def publish(self, run):
         owner, repo = run["repo"].split("/")
@@ -138,13 +249,29 @@ class GitHubFlow:
         e = run["github_evidence"]
         current = await self.call("file", {**scope, "path": run["file_path"]}, query={"ref": e["head_branch"]})
         if current.get("sha") != e["sha"]:
-            raise self.error("Source file changed; inspect a fresh run before publishing")
+            raise self.fail("Source file changed; inspect a fresh run before publishing", "publication")
         branch = "pipelinemedic/" + run["id"]
         title = "fix(ci): " + run["diagnosis"]["category"]
-        await self.call("branch", scope, body={"ref": "refs/heads/" + branch, "sha": e["head_sha"]})
-        written = await self.call("write", {**scope, "path": run["file_path"]}, body={
+
+        async def branch_exists():
+            head = await self.commit_summary(run["repo"], branch)
+            return head["sha"] == e["head_sha"] and head
+
+        async def file_written():
+            head = await self.commit_summary(run["repo"], branch)
+            if head["parents"] != [e["head_sha"]]: return None
+            return await self._holds_patch(run, head["sha"]) and {"commit": {"sha": head["sha"]}}
+
+        async def pr_open():
+            found = await self.call("pulls", scope, query={"head": f"{owner}:{branch}", "state": "all", "per_page": 1})
+            return found and found[0]["head_sha"] == commit and found[0]
+
+        await self._write_once("creating the branch", branch, self.call(
+            "branch", scope, body={"ref": "refs/heads/" + branch, "sha": e["head_sha"]}), branch_exists)
+        written = await self._write_once("the commit", branch, self.call("write", {**scope, "path": run["file_path"]}, body={
             "message": title, "sha": e["sha"], "branch": branch,
-            "content": base64.b64encode(run["diagnosis"]["patched"].encode()).decode()})
+            "content": base64.b64encode(run["diagnosis"]["patched"].encode()).decode()}), file_written)
+        commit = (written.get("commit") or {}).get("sha")
         notes = [run["diagnosis"]["reason"]]
         if e.get("run_url"): notes.append("Failed run: " + e["run_url"])
         check = run.get("dependency_check")
@@ -152,9 +279,14 @@ class GitHubFlow:
             notes.append(f"OSV lists no known advisories for {check['package']} {check['version']}. "
                          "That is an advisory lookup, not a malware scan.")
         notes.append("Prepared by PipelineMedic after explicit approval. CI verification required. No tests were edited.")
-        pr = await self.call("pr", scope, body={"title": title, "head": branch, "base": e["head_branch"], "body": "\n\n".join(notes)})
-        return {"url": pr.get("html_url"), "number": pr.get("number"), "branch": branch,
-                "commit": (written.get("commit") or {}).get("sha")}
+        pr = await self._write_once("opening the pull request", branch, self.call("pr", scope, body={
+            "title": title, "head": branch, "base": e["head_branch"], "body": "\n\n".join(notes)}), pr_open)
+        return {"url": pr.get("html_url"), "number": pr.get("number"), "branch": branch, "commit": commit}
+
+    async def _holds_patch(self, run, commit):
+        owner, repo = run["repo"].split("/")
+        file = await self.call("file", {"owner": owner, "repo": repo, "path": run["file_path"]}, query={"ref": commit})
+        return base64.b64decode(file.get("content") or "") == run["diagnosis"]["patched"].encode()
 
     async def changed_files(self, run):
         """Compare the failed commit with the repair commit; only the approved file may differ."""
@@ -163,16 +295,23 @@ class GitHubFlow:
         data = await self.call("compare", {"owner": owner, "repo": repo, "basehead": basehead})
         files = [f["filename"] for f in data.get("files", [])]
         if files != [run["file_path"]]:
-            raise self.error("Repair commit changes unexpected files: " + (", ".join(files) or "none"))
+            raise self.fail("Repair commit changes unexpected files: " + (", ".join(files) or "none"), "publication")
+        if data.get("total_commits") != 1 or data.get("behind_by", 0) != 0:
+            raise self.fail("Repair branch is not exactly one commit on top of the failed commit", "publication")
+        return files
+
+    async def confirm_repair(self, run):
+        """The published commit must contain the approved patch and nothing else."""
+        files = await self.changed_files(run)
+        if not await self._holds_patch(run, run["pull_request"]["commit"]):
+            raise self.fail("The published file differs from the approved patch", "publication")
         return files
 
     async def ci_result(self, run):
         """CI state of the repair commit. Passed requires the workflow that failed to succeed."""
         owner, repo = run["repo"].split("/")
-        data = await self.call("runs", {"owner": owner, "repo": repo},
-                               query={"head_sha": run["pull_request"]["commit"], "per_page": 50})
-        found = [{k: r.get(k) for k in ("id", "name", "event", "status", "conclusion", "html_url")}
-                 for r in data.get("workflow_runs", [])]
+        raw = await self._pages("runs", {"owner": owner, "repo": repo}, {"head_sha": run["pull_request"]["commit"]}, "workflow_runs")
+        found = [{k: r.get(k) for k in ("id", "name", "event", "status", "conclusion", "html_url")} for r in raw]
         done = [r for r in found if r["status"] == "completed"]
         workflow = run["github_evidence"].get("workflow")
         if any(r["conclusion"] not in ("success", "skipped", "neutral") for r in done):

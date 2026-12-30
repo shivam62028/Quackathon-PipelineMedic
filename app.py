@@ -8,8 +8,8 @@ import uuid
 import difflib
 from pathlib import Path
 from typing import Any
-from github_flow import GitHubFlow, ROUTES
-from produck_apps import AppToolError, ProduckAppTools
+from github_flow import APP_TOOLS, REQUIRED, ROUTES, GitHubFlow
+from produck_apps import ProduckAppTools
 import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
@@ -22,10 +22,17 @@ runs: dict[str, dict] = {}
 lock = asyncio.Lock()
 
 class RouterError(Exception):
-    pass
+    """stage names the failing layer. ambiguous: the request was sent, but its outcome is not known."""
+    stage="execution"
+    ambiguous=False
+    def __init__(self,message="",stage=None,ambiguous=None):
+        super().__init__(message)
+        if stage: self.stage=stage
+        if ambiguous is not None: self.ambiguous=ambiguous
 
 class RouteNotConnected(RouterError):
     """The API key is valid, but Produck has no provider connection bound to the called route."""
+    stage="authorization"
 
 def http_failure(status,raw):
     """Turn a Produck HTTP error into an error that names the layer that refused the request."""
@@ -36,9 +43,9 @@ def http_failure(status,raw):
         if status==401:
             return RouteNotConnected(f"Produck refused this route (HTTP 401: {detail}). The API key was accepted; "
                 "the route has no bound provider connection. The provider was not called.")
-        return RouterError(f"Produck returned HTTP {status}: {detail}")
-    if status==401: return RouterError("The Produck API key was rejected (HTTP 401). Check PRODUCK_API_KEY.")
-    return RouterError(f"Produck returned HTTP {status}"+(f": {redact(error)[:300]}" if error else "."))
+        return RouterError(f"Produck returned HTTP {status}: {detail}",ambiguous=status>=500)
+    if status==401: return RouterError("The Produck API key was rejected (HTTP 401). Check PRODUCK_API_KEY, then restart this backend.",stage="auth")
+    return RouterError(f"Produck returned HTTP {status}"+(f": {redact(error)[:300]}" if error else "."),ambiguous=status>=500)
 
 def retry_delay(status,raw,attempt):
     """Honour Produck's rate-limit hint, capped at one minute."""
@@ -47,12 +54,21 @@ def retry_delay(status,raw,attempt):
         except (ValueError,KeyError,TypeError): pass
     return 2**attempt
 
+def user_env_key():
+    """PRODUCK_API_KEY saved in the Windows User environment. Used for comparison only; never returned to a client."""
+    if os.name!="nt": return ""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,"Environment") as handle:
+            return str(winreg.QueryValueEx(handle,"PRODUCK_API_KEY")[0]).strip()
+    except OSError: return ""
+
 class Produck:
     """Streamable HTTP MCP client. Never forwards credentials to another host."""
     def __init__(self):
         key = os.getenv("PRODUCK_API_KEY", "").strip()
         if not key:
-            raise RouterError("PRODUCK_API_KEY is missing from the backend environment.")
+            raise RouterError("PRODUCK_API_KEY is missing from the backend environment."+(" It is set in your Windows User environment, so restart with Start-PipelineMedic.cmd." if user_env_key() else ""),stage="auth")
         proxy = os.getenv("HTTPS_PROXY") or os.getenv("https_proxy")
         proxy_options = {"proxy": proxy, "trust_env": False} if proxy else {}
         self.http = httpx.AsyncClient(**proxy_options, timeout=httpx.Timeout(45, connect=10), follow_redirects=False,
@@ -70,8 +86,9 @@ class Produck:
             result = await self.rpc("tools/list",{})
             self.tools = {t["name"]:t for t in result.get("tools",[])}
             return self
-        except Exception:
+        except Exception as exc:
             await self.http.aclose()
+            if isinstance(exc,RouterError): exc.stage="auth"  # No usable session, so nothing after this was tried.
             raise
     async def __aexit__(self,*args):
         await self.http.aclose()
@@ -101,18 +118,22 @@ class Produck:
                                 obj=json.loads("\n".join(chunks)); chunks=[]
                                 if obj.get("id")==ident: break
                         else:
-                            if not chunks: raise RouterError("MCP stream closed before a response.")
+                            if not chunks: raise RouterError("MCP stream closed before a response.",ambiguous=True)
                             obj=json.loads("\n".join(chunks))
                     else:
                         obj=json.loads(await res.aread())
-                    if obj.get("id")!=ident: raise RouterError("Unexpected MCP response id")
+                    if obj.get("id")!=ident: raise RouterError("Unexpected MCP response id",ambiguous=True)
                     if "error" in obj: raise RouterError("MCP error: "+str(obj["error"].get("message","unknown"))[:500])
                     return obj.get("result",{})
-            except (httpx.ConnectError,httpx.TimeoutException) as exc:
+            except httpx.TransportError as exc:
                 if retry and attempt<2:
                     await asyncio.sleep(2**attempt)
                     continue
-                raise RouterError("Could not reach Produck or the request timed out.") from exc
+                if isinstance(exc,(httpx.ConnectError,httpx.ConnectTimeout,httpx.PoolTimeout)):
+                    raise RouterError("Could not reach Produck; the request was not sent.") from exc
+                raise RouterError("The connection to Produck was lost before a response arrived.",ambiguous=True) from exc
+            except ValueError as exc:
+                raise RouterError("Produck sent an unreadable response.",ambiguous=True) from exc
         raise RouterError("Retry budget exhausted.")
     async def call(self,name,code,retry=False):
         if name not in self.tools: raise RouterError(f"Router does not expose {name}.")
@@ -120,7 +141,7 @@ class Produck:
         if "code" not in schema.get("properties",{}):
             raise RouterError(f"{name} schema does not expose code. Inspect the discovered schema.")
         result=await self.rpc("tools/call",{"name":name,"arguments":{"code":code}},retry=retry)
-        if result.get("isError"): raise RouterError("Produck tool error: "+redact(json.dumps(result.get("content",[])))[:1000])
+        if result.get("isError"): raise RouterError("Produck tool error: "+redact(json.dumps(result.get("content",[])))[:1000],ambiguous=True)
         return result
 
 def redact(value):
@@ -132,7 +153,7 @@ def redact(value):
 
 def unwrap_router(data):
     if isinstance(data,dict) and "result" in data and "error" in data:
-        if data["error"]: raise RouterError("Produck execution failed: "+redact(data["error"])[:800])
+        if data["error"]: raise RouterError("Produck execution failed: "+redact(data["error"])[:800],ambiguous=True)
         return data["result"]
     return data
 
@@ -147,6 +168,38 @@ def tool_data(result):
 def trace(run,stage,status,detail="",elapsed=None):
     run["trace"].append({"stage":stage,"status":status,"detail":redact(detail)[:1800],
         "elapsed_ms":elapsed,"time":time.strftime("%H:%M:%S")})
+
+STAGES=(("backend","Backend"),("auth","Produck authentication"),("discovery","Route discovery"),
+        ("authorization","GitHub route authorization"),("execution","Provider execution"),
+        ("evidence","Complete evidence"),("publication","Repair publication"),("ci","Repair CI"))
+
+def new_statuses():
+    """One status per layer, so that a working layer never vouches for the next one."""
+    rows=[{"stage":k,"label":label,"state":"not_run","detail":"Not checked."} for k,label in STAGES]
+    rows[0].update(state="ok",detail="PipelineMedic answered this request.")
+    return rows
+
+def set_status(statuses,stage,state,detail=""):
+    """state: ok, failed, unknown, pending or not_run."""
+    row=next(s for s in statuses if s["stage"]==stage)
+    row.update(state=state,detail=redact(detail)[:600])
+
+def record_failure(statuses,exc):
+    set_status(statuses,getattr(exc,"stage","execution"),"failed",str(exc) or type(exc).__name__)
+
+def missing_transport(flow):
+    return [kind for kind in REQUIRED if not flow.transport(kind)]
+
+def authorize(statuses,flow):
+    """Report which GitHub operations this process can really run, and why the others cannot."""
+    missing=missing_transport(flow)
+    if missing:
+        why=getattr(flow.apps,"problem",None) or "Produck has no connection bound to these routes."
+        set_status(statuses,"authorization","failed","No transport for: "+", ".join(missing)+". "+why)
+    else:
+        by_app=sum(flow.transport(k)=="app" for k in REQUIRED)
+        set_status(statuses,"authorization","ok",f"{len(REQUIRED)-by_app} operations by hosted execute, {by_app} by Produck app tools.")
+    return missing
 
 def render_code(template,context):
     """Substitute explicitly JSON-encoded values into operator-reviewed route code."""
@@ -245,7 +298,10 @@ def extract(data,field):
     raise RouterError(f"Route response must return a string or an object containing {field}. Adjust route code to extract that field.")
 
 @app.get("/api/status")
-async def status(): return {"key_configured":bool(os.getenv("PRODUCK_API_KEY")),"router":MCP_URL,"live_verified":False}
+async def status():
+    key,saved=os.getenv("PRODUCK_API_KEY","").strip(),user_env_key()
+    return {"key_configured":bool(key),"restart_needed":bool(saved and not key),
+        "key_matches_user_environment":key==saved if key and saved else None,"router":MCP_URL,"live_verified":False}
 @app.get("/api/tools")
 async def list_tools():
     try:
@@ -271,6 +327,7 @@ async def run_repair(body:RunBody):
     if body.mode=="live" and not body.run_id.isdecimal(): raise HTTPException(400,"CI run ID must be the number in /actions/runs/NUMBER.")
     run={"id":uuid.uuid4().hex[:10],"repo":body.repo,"run_id":body.run_id,"mode":body.mode,
          "file_path":body.file_path,"status":"investigating","trace":[],"diagnosis":None,"created":time.time()}
+    if body.mode=="live": run["statuses"]=new_statuses()
     async with lock: runs[run["id"]]=run
     ctx={"repo":body.repo,"run_id":body.run_id,"file_path":body.file_path}
     try:
@@ -288,7 +345,12 @@ async def run_repair(body:RunBody):
             trace(run,"Read build logs + file","ok","Local demonstration data")
         elif not body.logs_code and not body.file_code:
             async with Produck() as router, ProduckAppTools() as apps:
+                set_status(run["statuses"],"auth","ok","Produck accepted the API key.")
                 flow=GitHubFlow(router,tool_data,RouterError,apps,route_trace(run))
+                await flow.check_accounts()
+                await flow.discover()
+                set_status(run["statuses"],"discovery","ok",f"{len(flow.auth)} of {len(ROUTES)} routes found.")
+                authorize(run["statuses"],flow)
                 evidence=await flow.investigate(body.repo,body.run_id,body.file_path)
                 evidence["commit"]=await flow.commit_summary(body.repo,evidence["head_sha"])
                 # OSV must cover the version the patch adds, not only versions already pinned.
@@ -298,6 +360,8 @@ async def run_repair(body:RunBody):
                 run["discovery_evidence"]=redact(evidence["discovery"])[:3000]
                 run["second_service_evidence"]=redact(evidence["advisories"])[:3000]
                 logs,file=evidence["logs"],evidence["content"]
+                set_status(run["statuses"],"execution","ok","GitHub and OSV returned real responses.")
+                set_status(run["statuses"],"evidence","ok","Commit SHA, file SHA and contents, logs and advisories arrived whole.")
                 trace(run,"GitHub investigation + OSV","ok","Real provider responses received")
         else:
             if not (body.search_code and body.logs_code and body.file_code and body.second_service_code and body.second_service_name): raise RouterError("Live mode requires discovery code, CI logs, repository file and a verified second-service read route.")
@@ -338,6 +402,7 @@ async def run_repair(body:RunBody):
             run["status"]="needs developer"
     except Exception as exc:
         run["status"]="failed"; trace(run,"Run stopped","failed",str(exc))
+        if "statuses" in run: record_failure(run["statuses"],exc)
     return run
 
 @app.get("/api/runs")
@@ -364,20 +429,41 @@ async def approve_repair(ident:str,body:ActionBody):
         async with Produck() as router, ProduckAppTools() as apps:
             if run.get("github_evidence") and not body.code:
                 flow=GitHubFlow(router,tool_data,RouterError,apps,route_trace(run))
+                await flow.check_accounts()
                 await flow.discover()
                 data=await flow.publish(run)
                 run["pull_request"]=data
                 trace(run,"Open repair PR","ok",str(data["url"]))
-                files=await flow.changed_files(run)
-                trace(run,"Verify repair scope","ok","Only "+", ".join(files)+" differs from the failed commit")
+                run["write_receipt"]=redact(data)[:5000]
+                await confirm_scope(run,flow)
+                return run
             else:
                 if not body.code: raise RouterError("Custom investigation requires a reviewed publication snippet")
                 data=await execute_step(run,router,"Approved repair PR route",body.code,ctx)
             run["write_receipt"]=redact(data)[:5000]
             run["status"]="repair submitted · verify CI"
     except Exception as exc:
-        trace(run,"Publication stopped","failed",str(exc)); run["status"]="publication failed · inspect remote state"
+        unknown=getattr(exc,"ambiguous",False)
+        trace(run,"Publication stopped","failed",str(exc))
+        run["status"]="publication outcome unknown · inspect remote state" if unknown else "publication failed · inspect remote state"
+        if "statuses" in run: set_status(run["statuses"],"publication","unknown" if unknown else "failed",str(exc))
     return run
+
+async def confirm_scope(run,flow):
+    """After the PR exists, prove that its commit holds the approved patch and nothing else."""
+    number=run["pull_request"]["number"]
+    try:
+        files=await flow.confirm_repair(run)
+    except Exception as exc:
+        trace(run,"Verify repair scope","failed",str(exc))
+        run["status"]="repair submitted · contents not verified · do not merge"
+        set_status(run["statuses"],"publication","failed",f"PR #{number} is open, but its contents could not be verified: {exc}")
+        return False
+    trace(run,"Verify repair scope","ok","Only "+", ".join(files)+" differs from the failed commit, and it matches the approved patch")
+    run["status"]="repair submitted · verify CI"
+    set_status(run["statuses"],"publication","ok",f"PR #{number} holds exactly the approved change.")
+    set_status(run["statuses"],"ci","pending","Not read yet. Use Check repair CI.")
+    return True
 
 @app.post("/api/runs/{ident}/verify")
 async def verify_repair(ident:str):
@@ -387,10 +473,16 @@ async def verify_repair(ident:str):
     try:
         async with Produck() as router, ProduckAppTools() as apps:
             flow=GitHubFlow(router,tool_data,RouterError,apps)
+            await flow.check_accounts()
             await flow.discover()
+            published=next(s for s in run["statuses"] if s["stage"]=="publication")
+            if published["state"]!="ok" and not await confirm_scope(run,flow): return run
             run["ci"]=await flow.ci_result(run)
-    except Exception as exc: raise HTTPException(502,redact(exc))
+    except Exception as exc:
+        set_status(run["statuses"],"ci","unknown",f"CI could not be read: {exc}")
+        raise HTTPException(502,redact(exc))
     state=run["ci"]["state"]
+    set_status(run["statuses"],"ci",{"passed":"ok"}.get(state,state),f"{len(run['ci']['runs'])} workflow run(s) on repair commit {run['pull_request']['commit'][:7]}: {state}.")
     if state!="pending":
         trace(run,"Repair CI","ok" if state=="passed" else "failed",", ".join(f"{r['name']} ({r['event']}): {r['conclusion']}" for r in run["ci"]["runs"]))
     run["status"]={"passed":"repair submitted · CI passed · ready for review","failed":"repair submitted · CI failed","pending":"repair submitted · CI running"}[state]
@@ -403,34 +495,67 @@ class PreflightBody(BaseModel):
 async def produck_preflight(body:PreflightBody):
     body.repo=normalize_repo(body.repo)
     owner,repo=body.repo.split("/")
-    report={"simulated":False,"repo":body.repo,"checks":[],"repair_ready":False}
+    statuses=new_statuses()
+    report={"simulated":False,"repo":body.repo,"checks":[],"statuses":statuses,"repair_ready":False}
+    set_status(statuses,"publication","not_run","This check is read-only. Nothing was written.")
+    set_status(statuses,"ci","not_run","No repair has been published by this check.")
+    def note(name,ok,detail): report["checks"].append({"name":name,"ok":ok,"detail":redact(detail)})
     try:
         async with Produck() as router, ProduckAppTools() as apps:
-            report["checks"].append({"name":"Hosted MCP connection","ok":True,"detail":", ".join(router.tools)})
+            set_status(statuses,"auth","ok","Produck accepted the API key. This does not prove GitHub access.")
+            note("Hosted MCP connection",True,", ".join(router.tools))
             served={}
             flow=GitHubFlow(router,tool_data,RouterError,apps,lambda kind,via: served.update({kind:via}))
+            await apps.check()
             try:
                 await flow.discover()
-                report["routes"]=[{"operation":kind,"route":route,"auth_status":flow.auth.get(kind),"transport":flow.transport(kind)} for kind,route in ROUTES.items()]
-                report["checks"].append({"name":"Produck search","ok":True,"detail":"Discovered GitHub and OSV route schemas"})
             except Exception as exc:
-                report["checks"].append({"name":"Produck search","ok":False,"detail":redact(exc)})
-            for name,kind,params,request_body,query in [
-                ("GitHub commit read","commit",{"owner":owner,"repo":repo,"ref":"HEAD"},None,None),
-                ("GitHub Actions read","runs",{"owner":owner,"repo":repo},None,{"per_page":1}),
-                ("GitHub repository file read","file",{"owner":owner,"repo":repo,"path":"requirements.txt"},None,None),
-                ("OSV dependency advisory lookup","osv",None,{"package":{"name":"httpx","ecosystem":"PyPI"},"version":"0.29.0"},None)]:
+                set_status(statuses,"discovery","failed",str(exc))
+                note("Produck search",False,exc)
+                return report
+            report["routes"]=[{"operation":kind,"route":route,"auth_status":flow.auth.get(kind),"transport":flow.transport(kind)} for kind,route in ROUTES.items()]
+            unlisted=[k for k in REQUIRED if k not in flow.auth]
+            set_status(statuses,"discovery","failed" if unlisted else "ok","Not in Produck's catalog: "+", ".join(unlisted) if unlisted else f"Search described all {len(ROUTES)} routes.")
+            note("Produck search",not unlisted,"Discovered GitHub and OSV route schemas")
+            missing=authorize(statuses,flow)
+            if any(flow.auth.get(k)=="connect_required" for k in APP_TOOLS):
+                note("Produck app tools",apps.available,apps.problem or f"Connected GitHub account: {apps.account}")
+            failures=[]
+            async def read(name,action):
                 try:
-                    await flow.call(kind,params,request_body,query)
-                    report["checks"].append({"name":name,"ok":True,"detail":"Real provider response via "+served[kind]})
+                    kind=await action()
+                    note(name,True,"Real provider response via "+served[kind])
                 except Exception as exc:
-                    report["checks"].append({"name":name,"ok":False,"detail":redact(exc)})
+                    failures.append((name,exc)); note(name,False,exc)
+            async def account():
+                login=(await flow.call("account")).get("login")
+                if apps.available and login!=apps.account:
+                    raise flow.fail(f"Hosted routes use GitHub account {login}, but the app tools use {apps.account}. Connect the same account to both.","authorization")
+                return "account"
+            async def commit():
+                await flow.commit_summary(body.repo,"HEAD"); return "commit"
+            def simple(kind,**arguments):
+                async def go():
+                    await flow.call(kind,**arguments); return kind
+                return go
+            scope={"owner":owner,"repo":repo}
+            # Without a hosted GitHub account there is no second identity to compare.
+            if flow.transport("account"): await read("GitHub account match",account)
+            await read("GitHub commit read",commit)
+            await read("GitHub Actions read",simple("runs",params=scope,query={"per_page":1}))
+            await read("GitHub repository file read",simple("file",params={**scope,"path":"requirements.txt"}))
+            await read("OSV dependency advisory lookup",simple("osv",body={"package":{"name":"httpx","ecosystem":"PyPI"},"version":"0.29.0"}))
+            def failed(stage): return "; ".join(f"{name}: {exc}" for name,exc in failures if getattr(exc,"stage","execution")==stage)
+            if failed("authorization") and not missing: set_status(statuses,"authorization","failed",failed("authorization"))
+            for stage,good in (("execution",f"{len(served)} provider reads returned real responses."),("evidence","No accepted response was cut or incomplete.")):
+                if failed(stage): set_status(statuses,stage,"failed",failed(stage))
+                elif served: set_status(statuses,stage,"ok",good)
             report["read_ready"]=all(c["ok"] for c in report["checks"])
-            missing=[r["operation"] for r in report.get("routes",[]) if not r["transport"]]
             report["repair_ready"]=report["read_ready"] and not missing
             report["note"]=("No transport for: "+", ".join(missing)+"." if missing else "Every operation has a transport.")+" Read checks only; writes are not exercised here."
     except Exception as exc:
-        report["checks"].append({"name":"Hosted MCP connection","ok":False,"detail":redact(exc)})
+        record_failure(statuses,exc)
+        note("Hosted MCP connection" if not report["checks"] else "Live check",False,exc)
     return report
 
 app.mount("/",StaticFiles(directory=ROOT/"static",html=True),name="static")

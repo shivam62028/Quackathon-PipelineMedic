@@ -24,3 +24,24 @@ $('saveRoutes').onclick=()=>{fields.forEach(k=>routes[k]=$(k).value);localStorag
 async function refresh(){try{const list=await api('/api/runs');$('total').textContent=list.length;$('proposals').textContent=list.filter(r=>r.diagnosis?.eligible).length;$('submitted').textContent=list.filter(r=>r.status.startsWith('repair submitted')).length;const h=$('historyList');h.replaceChildren();h.className=list.length?'':'empty';if(!list.length)h.textContent='No runs yet.';list.forEach(r=>{const b=el('button','','historybtn');let l=el('div',r.repo+' #'+r.run_id);l.append(el('small',' · '+r.mode+' · '+r.id));b.append(l,el('span',r.status));b.onclick=()=>{render(r);tab('overview')};h.append(b)})}catch(e){toast(e.message)}}
 $('refresh').onclick=refresh;api('/api/status').then(r=>{$('connection').textContent=r.key_configured?'● API key loaded · verify router':'● Demo ready · API key missing'}).catch(e=>toast(e.message));refresh();
 
+
+// Produck account setup and real service checks; credentials remain server-side.
+const setup=el('article','','panel');
+setup.append(el('h2','Produck integration'),el('p','Manage your API key and GitHub connection in Produck, then check the services used by PipelineMedic.','muted'));
+const links=el('div','','modes');
+for(const [label,url] of [['Dashboard','https://agentic.tryproduck.com/dashboard'],['API keys','https://agentic.tryproduck.com/dashboard/api-keys'],['Connections','https://agentic.tryproduck.com/dashboard/connections'],['Usage','https://agentic.tryproduck.com/dashboard/usage']]){
+ const link=el('a',label,'secondary');link.href=url;link.target='_blank';link.rel='noopener noreferrer';links.append(link);
+}
+const verify=el('button','Check live Produck integration','primary');const receipts=el('div','No service checks run yet.','notice');
+verify.onclick=async()=>{
+ verify.disabled=true;receipts.textContent='Calling hosted MCP search and real GitHub / OSV APIs...';
+ try{
+  const repo=$('repo').value.startsWith('demo/')||!$('repo').value?'shivam62028/Quackathon-PipelineMedic':$('repo').value;
+  const r=await api('/api/produck/preflight',{repo});receipts.replaceChildren(el('p','LIVE CHECK — '+r.repo));
+  for(const c of r.checks)receipts.append(el('p',(c.ok?'PASS: ':'FAILED: ')+c.name+' — '+c.detail));
+  receipts.append(el('p',r.note||'Resolve the connection error and retry.'));
+  $('connection').textContent=r.read_ready?'Produck read checks passed — repair verification pending':'Produck integration needs attention';
+ }catch(e){receipts.textContent=e.message}finally{verify.disabled=false}
+};
+setup.append(links,verify,receipts);$('routes').prepend(setup);
+const shortcut=el('button','Produck setup & live checks','secondary');shortcut.onclick=()=>tab('routes');$('liveDetails').prepend(shortcut);

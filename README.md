@@ -47,3 +47,9 @@ PipelineMedic targets the kickoff deck's useful end-to-end product, multi-servic
 ## Built-in repair adapter
 
 The adapter discovers routes, reads the failed job and source file at the run commit, checks existing pinned dependencies with OSV, proposes a patch and publishes an isolated branch and PR after approval. Publication checks the source SHA for concurrent changes. Writes are not automatically retried. Redirect-only log routes stop with an explicit error because this router does not return usable log text. The managed GitHub route authorization problem still prevents remote end-to-end verification.
+
+## Produck dashboard in the app
+
+The MCP routes page now includes Dashboard, API keys, Connections and Usage links plus **Check live Produck integration**. This performs real search and execute requests for GitHub Actions, repository file access and an OSV query. Each provider result is displayed separately. Passing read checks does not claim a successful repair. The API key stays in the backend environment; dashboard login cookies are never copied into PipelineMedic.
+
+The dashboard manages your Produck account; the application calls the hosted endpoint https://agentic.tryproduck.com/mcp. A dashboard link alone is not an API integration.

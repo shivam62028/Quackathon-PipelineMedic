@@ -314,5 +314,38 @@ async def approve_repair(ident:str,body:ActionBody):
         trace(run,"Publication stopped","failed",str(exc)); run["status"]="publication failed · inspect remote state"
     return run
 
+class PreflightBody(BaseModel):
+    repo:str=Field(default="shivam62028/Quackathon-PipelineMedic",max_length=200)
+
+@app.post("/api/produck/preflight")
+async def produck_preflight(body:PreflightBody):
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+",body.repo): raise HTTPException(400,"Enter owner/repository")
+    owner,repo=body.repo.split("/")
+    report={"simulated":False,"repo":body.repo,"checks":[],"repair_ready":False}
+    try:
+        async with Produck() as router:
+            report["checks"].append({"name":"Hosted MCP connection","ok":True,"detail":", ".join(router.tools)})
+            flow=GitHubFlow(router,tool_data,RouterError)
+            try:
+                routes=await flow.discover()
+                report["routes"]=routes
+                report["checks"].append({"name":"Produck search","ok":True,"detail":"Discovered GitHub and OSV route schemas"})
+            except Exception as exc:
+                report["checks"].append({"name":"Produck search","ok":False,"detail":redact(exc)})
+            for name,kind,params,request_body,query in [
+                ("GitHub Actions read","runs",{"owner":owner,"repo":repo},None,{"per_page":1}),
+                ("GitHub repository file read","file",{"owner":owner,"repo":repo,"path":"requirements.txt"},None,None),
+                ("OSV dependency advisory lookup","osv",None,{"package":{"name":"httpx","ecosystem":"PyPI"},"version":"0.28.1"},None)]:
+                try:
+                    await flow.call(kind,params,request_body,query)
+                    report["checks"].append({"name":name,"ok":True,"detail":"Real execute call returned a successful provider response"})
+                except Exception as exc:
+                    report["checks"].append({"name":name,"ok":False,"detail":redact(exc)})
+            report["read_ready"]=all(c["ok"] for c in report["checks"])
+            report["note"]="Read checks only. Log retrieval, PR publication and repaired CI still need end-to-end verification."
+    except Exception as exc:
+        report["checks"].append({"name":"Hosted MCP connection","ok":False,"detail":redact(exc)})
+    return report
+
 app.mount("/",StaticFiles(directory=ROOT/"static",html=True),name="static")
 

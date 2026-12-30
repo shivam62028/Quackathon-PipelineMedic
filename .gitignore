@@ -1,0 +1,10 @@
+.env
+*.sqlite3
+__pycache__/
+.venv/
+*.pyc
+
+live-*.json
+repair-route-schemas.json
+.env.*
+!.env.example

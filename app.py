@@ -8,6 +8,7 @@ import uuid
 import difflib
 from pathlib import Path
 from typing import Any
+from github_flow import GitHubFlow
 import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
@@ -172,7 +173,7 @@ class RunBody(BaseModel):
     second_service_code:str=""
     second_service_name:str=""
 class ActionBody(BaseModel):
-    code:str=Field(min_length=1,max_length=12000)
+    code:str=Field(default="",max_length=12000)
     approved:bool=False
 
 def valid_path(p):
@@ -234,6 +235,15 @@ async def run_repair(body:RunBody):
                 trace(run,"Read CI evidence (attempt 1)","warning","SIMULATION: HTTP 503 from upstream; a read can be retried.")
                 trace(run,"Read CI evidence (attempt 2)","ok","SIMULATION: upstream recovered; fixture retrieved.")
             trace(run,"Read build logs + file","ok","Local demonstration data")
+        elif not body.logs_code and not body.file_code:
+            async with Produck() as router:
+                flow=GitHubFlow(router,tool_data,RouterError)
+                evidence=await flow.investigate(body.repo,body.run_id,body.file_path)
+                run["github_evidence"]={k:v for k,v in evidence.items() if k not in ("logs","content")}
+                run["discovery_evidence"]=redact(evidence["discovery"])[:3000]
+                run["second_service_evidence"]=redact(evidence["advisories"])[:3000]
+                logs,file=evidence["logs"],evidence["content"]
+                trace(run,"GitHub investigation + OSV","ok","Real provider responses received")
         else:
             if not (body.search_code and body.logs_code and body.file_code and body.second_service_code and body.second_service_name): raise RouterError("Live mode requires discovery code, CI logs, repository file and a verified second-service read route.")
             trace(run,"Connect hosted MCP","running")
@@ -292,7 +302,12 @@ async def approve_repair(ident:str,body:ActionBody):
          "branch":"pipelinemedic/"+ident,"reason":run["diagnosis"]["reason"]}
     try:
         async with Produck() as router:
-            data=await execute_step(run,router,"Approved repair PR route",body.code,ctx)
+            if run.get("github_evidence") and not body.code:
+                data=await GitHubFlow(router,tool_data,RouterError).publish(run)
+                run["pull_request"]=data
+            else:
+                if not body.code: raise RouterError("Custom investigation requires a reviewed publication snippet")
+                data=await execute_step(run,router,"Approved repair PR route",body.code,ctx)
             run["write_receipt"]=redact(data)[:5000]
             run["status"]="repair submitted · verify CI"
     except Exception as exc:

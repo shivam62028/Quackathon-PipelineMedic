@@ -16,7 +16,7 @@ Open http://127.0.0.1:8067. Demo mode needs no API key. Choose a missing Python 
 
 ## Live Produck setup
 
-Set PRODUCK_API_KEY in the backend environment. Never commit credentials. Connect GitHub in Produck Connections. The MCP routes tab lists actual tool schemas and lets you discover routes using search. Bind reviewed execute snippets for CI logs, file content, and a relevant independent service. Save the bindings before starting a live investigation.
+Set PRODUCK_API_KEY in the backend environment. Never commit credentials. Connect GitHub in Produck Connections. The MCP routes tab lists actual tool schemas and lets you discover routes using search. The default live investigation uses built-in GitHub and OSV adapters. Enter a failed run ID and requirements.txt; no route snippets are needed. At least one existing pinned Python dependency is required for the OSV query.
 
 Search and execute accept async JavaScript functions. Template placeholders such as `{{repo}}`, `{{run_id}}`, `{{file_path}}` and `{{logs}}` are JSON-escaped by the backend; do not quote them again. Read snippets must return a string or an object containing `logs` or `content`. Publication snippets must create an isolated branch, update the proposed file and open a PR; the explicit approval checkbox is required. The console runs trusted operator-authored snippets, not untrusted code.
 
@@ -43,3 +43,7 @@ Localhost console only: production authentication and hosting hardening are not 
 ## Hackathon alignment
 
 PipelineMedic targets the kickoff deck's useful end-to-end product, multi-service Produck search/execute, and reliability criteria. The no-key demo is a simulation; live receipts and a verified repair PR are still needed for the complete submission.
+
+## Built-in repair adapter
+
+The adapter discovers routes, reads the failed job and source file at the run commit, checks existing pinned dependencies with OSV, proposes a patch and publishes an isolated branch and PR after approval. Publication checks the source SHA for concurrent changes. Writes are not automatically retried. Redirect-only log routes stop with an explicit error because this router does not return usable log text. The managed GitHub route authorization problem still prevents remote end-to-end verification.

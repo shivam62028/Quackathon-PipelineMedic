@@ -179,7 +179,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(caught.exception.stage, "evidence")
 
     def test_commit_read_limits_the_page_and_projects_inside_execute(self):
-        flow = hosted({"status": 200, "body_truncated": False, "body": {"sha": HEAD, "message": "m", "parents": []}})
+        flow = hosted({"status": 200, "body_truncated": False, "body": {"commits": [{"sha": HEAD, "commit": {"message": "m"}, "parents": []}]}})
         result = asyncio.run(flow.commit_summary("o/r", HEAD))
         code = flow.router.call.call_args.args[1]
         self.assertEqual(result["sha"], HEAD)
@@ -188,9 +188,16 @@ class EvidenceTests(unittest.TestCase):
         self.assertNotIn("return r;", code)
 
     def test_commit_sha_must_match_the_requested_commit(self):
-        flow = hosted({"status": 200, "body": {"sha": FIX, "message": "m", "parents": []}})
+        flow = hosted({"status": 200, "body": {"commits": [{"sha": FIX, "commit": {"message": "m"}, "parents": []}]}})
         with self.assertRaisesRegex(RouterError, "different commit"):
             asyncio.run(flow.commit_summary("o/r", HEAD))
+
+    def test_anything_but_one_whole_commit_is_refused(self):
+        row = {"sha": HEAD, "commit": {"message": "m"}, "parents": []}
+        for body in ({"commits": []}, {"commits": [row, row]}, {"commits": [{**row, "sha": "abc"}]}, {}, None, []):
+            with self.subTest(body), self.assertRaises(RouterError) as caught:
+                asyncio.run(hosted({"status": 200, "body": body}).commit_summary("o/r", "main"))
+            self.assertEqual(caught.exception.stage, "evidence")
 
     def test_file_contents_must_match_their_git_sha(self):
         good = blob(PATCHED)
@@ -278,6 +285,15 @@ class WorkspaceFeatureTests(unittest.TestCase):
             done = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=20)
             self.assertEqual(done.stdout.strip(), '[{"full_name":"o/r","private":true}]', done.stderr[-300:])
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js to run the generated JavaScript")
+    def test_commit_projection_keeps_parents_and_drops_patches(self):
+        from github_flow import PROJECT
+        row = {"sha": FIX, "commit": {"message": "m", "tree": {}}, "parents": [{"sha": HEAD, "url": "u"}], "files": [{"patch": "x"}]}
+        for body in ([row], {"commits": [row]}):
+            script = f"const b={json.dumps(body)};console.log(JSON.stringify({PROJECT['commit']}))"
+            done = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=20)
+            self.assertEqual(json.loads(done.stdout), {"commits": [{"sha": FIX, "commit": {"message": "m"}, "parents": [{"sha": HEAD}]}]})
+
     def test_repository_listing_is_not_needed_for_a_repair(self):
         from github_flow import REQUIRED
         self.assertNotIn("repos", REQUIRED)
@@ -346,7 +362,7 @@ class FakeRouter:
             return [{"routeId": route, "auth_status": self.statuses.get(kind, "connect_required")} for kind, route in ROUTES.items()]
         if ROUTES["account"] in code: return {"status": 200, "body": {"login": "octo"}}
         if ROUTES["osv"] in code: return {"status": 200, "body": {"vulns": []}}
-        return {"status": 200, "body": {"sha": HEAD, "message": "m", "parents": []}}
+        return {"status": 200, "body": {"commits": [{"sha": HEAD, "commit": {"message": "m"}, "parents": []}]}}
 
 
 class FakeApps:

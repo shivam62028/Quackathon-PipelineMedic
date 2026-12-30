@@ -116,7 +116,7 @@ Safeguards:
 
 ## Truncated responses
 
-Produck cuts a provider body at 50,000 characters before code inside hosted `execute` can read it. Projecting fields there cannot recover a cut body, so the request itself has to be small. Measured on 2026-12-31 for commit `6c71bd1`: the default request was cut at 50,000 characters, while `per_page=1`, which limits the file list, returned 6,062 complete characters. The adapter still projects results to the fields it needs, and still refuses any response marked `body_truncated`.
+Produck cuts a provider body at 50,000 characters before code inside hosted `execute` can read it. Projecting fields there cannot recover a cut body, so the request itself has to be small. Measured on 2026-12-31 for commit `6c71bd1`: reading the single commit was cut at 50,000 characters, because it includes file patches. Listing one commit from the same ref (`sha=<ref>`, `per_page=1`) never includes patches and returned 5,075 complete characters, so the adapter uses that. The adapter still projects results to the fields it needs, and still refuses any response marked `body_truncated`.
 
 ## Why hosted GitHub routes return HTTP 401
 
@@ -140,3 +140,5 @@ Investigations record logical provider operations, transport, outcome and timing
 Checked live on 2026-12-31, read-only: 5 repositories and both failed runs were listed, and the audit of `demo/failing-dependency` checked its one exact pin. Failed runs are read in small pages, because ten in one response exceed Produck's 50,000-character limit. The audit of `main` checks nothing, because its `requirements.txt` uses version ranges.
 
 These controls fail visibly if the relevant GitHub route remains connect_required. Adding features does not resolve hosted connection binding. No automatic polling or deliberate credit consumption is implemented.
+
+Commit identity lookup uses Produck list-commits with sha=<ref> and per_page=1, avoiding full commit patches. Truncated responses are still rejected; an exact failed-run SHA must match the returned identity. Changed-file verification continues through the separate compare route.

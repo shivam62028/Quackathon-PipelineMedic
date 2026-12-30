@@ -12,7 +12,7 @@ ROUTES = {
     "jobs": "github:get:/repos/{owner}/{repo}/actions/runs/{run_id}/jobs",
     "logs": "github:get:/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
     "file": "github:get:/repos/{owner}/{repo}/contents/{path}",
-    "commit": "github:get:/repos/{owner}/{repo}/commits/{ref}",
+    "commit": "github:get:/repos/{owner}/{repo}/commits",
     "compare": "github:get:/repos/{owner}/{repo}/compare/{basehead}",
     "pulls": "github:get:/repos/{owner}/{repo}/pulls",
     "branch": "github:post:/repos/{owner}/{repo}/git/refs",
@@ -48,7 +48,8 @@ PROJECT = {
             "head_sha:j.head_sha,head_branch:j.head_branch,workflow_name:j.workflow_name}))})",
     "logs": "b",
     "file": "({sha:b.sha??null,encoding:b.encoding??null,content:b.content??null,size:b.size??null})",
-    "commit": "({sha:b.sha,message:b.commit.message,parents:b.parents.map(p=>p.sha)})",
+    "commit": "({commits:(Array.isArray(b)?b:b.commits).map(c=>({sha:c.sha,commit:{message:c.commit.message},"
+              "parents:c.parents.map(p=>({sha:p.sha}))}))})",
     "compare": "({total_commits:b.total_commits??null,behind_by:b.behind_by??null,files:b.files.map(f=>({filename:f.filename}))})",
     "pulls": "b.map(p=>({number:p.number,html_url:p.html_url,head_sha:p.head.sha}))",
     "branch": "({ref:b.ref,sha:b.object.sha})",
@@ -175,6 +176,12 @@ class GitHubFlow:
 
     async def _hosted_call(self, kind, params, body, query):
         args = {"route_id": ROUTES[kind]}
+        if kind == "commit":
+            # Reading a single commit includes its patches, which can exceed Produck's limit.
+            # Listing one commit from the same ref returns its identity without any file content.
+            params = dict(params or {})
+            ref = params.pop("ref", "HEAD")
+            query = {**(query or {}), "sha": ref, "per_page": 1}
         if params: args["path_params"] = params
         if body is not None: args["body"] = body
         if query: args["query"] = query
@@ -193,7 +200,18 @@ class GitHubFlow:
             raise self.fail("Provider returned a redirect; log download is not supported by this router route")
         if data.get("body_truncated"):
             raise self.fail("Produck truncated the provider response; refusing to act on partial data", "evidence", ambiguous=True)
-        return data.get("body")
+        return self._one_commit(data.get("body"), ref) if kind == "commit" else data.get("body")
+
+    def _one_commit(self, body, ref):
+        """Unwrap Produck's one-commit list. commit_summary refuses anything that is not one whole commit."""
+        rows = body.get("commits") if isinstance(body, dict) else body
+        if not isinstance(rows, list) or len(rows) != 1:
+            return body
+        row = rows[0]
+        if full_sha(ref) and row.get("sha") != ref:
+            raise self.fail("GitHub returned a different commit; it does not match the one requested", "evidence")
+        return {"sha": row.get("sha"), "message": (row.get("commit") or {}).get("message") or "",
+                "parents": [p.get("sha") for p in row.get("parents") or []]}
 
     async def _app_call(self, kind, args):
         if kind == "write":
@@ -263,14 +281,12 @@ class GitHubFlow:
         return {"package": package, "version": version, "advisories": result.get("vulns") or []}
 
     async def commit_summary(self, repo, ref):
-        """One commit. per_page limits the file list, which is what makes this response large."""
+        """Identity, first message line and parents of one commit. File changes are checked separately."""
         owner, name = repo.split("/")
-        data = await self.call("commit", {"owner": owner, "repo": name, "ref": ref}, query={"per_page": 1})
+        data = await self.call("commit", {"owner": owner, "repo": name, "ref": ref})
         if not isinstance(data, dict) or not full_sha(data.get("sha")):
-            raise self.fail("Commit response has no full SHA", "evidence")
-        if full_sha(ref) and data["sha"] != ref:
-            raise self.fail("GitHub returned a different commit than the one requested", "evidence")
-        return {"sha": data["sha"], "message": (data.get("message") or "").split("\n")[0], "parents": data.get("parents") or []}
+            raise self.fail("Expected exactly one commit with a full SHA", "evidence")
+        return {"sha": data["sha"], "message": data["message"].split("\n")[0], "parents": data["parents"]}
 
     async def _write_once(self, label, branch, action, confirm):
         """Send a write once. If its response is lost, read GitHub to learn what happened; never repeat it."""

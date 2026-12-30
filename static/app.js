@@ -3,6 +3,8 @@ try{localStorage.removeItem('pm-routes')}catch{} // Route snippets are no longer
 $('searchCode').value = 'async () => ({github: await produck.search("Actions workflow logs repository contents",{provider:"github",limit:3}),osv: await produck.search("package version vulnerabilities",{provider:"osv",limit:3})})';
 const el=(tag,txt,cls)=>{const e=document.createElement(tag);e.textContent=txt;if(cls)e.className=cls;return e};
 function toast(t){$('toast').textContent=t;$('toast').style.display='block';setTimeout(()=>$('toast').style.display='none',4500)}
+const STATES={ok:'OK',failed:'Failed',unknown:'Unknown',pending:'Waiting',not_run:'Not checked'};
+function statusList(rows){const list=el('ul','','statuses');for(const s of rows){const item=el('li','','status-'+s.state);item.append(el('b',s.label),el('span',STATES[s.state]||s.state,'status-state'),el('small',s.detail));list.append(item)}return list}
 async function api(path,body){
  let r;try{r=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})}
  catch(e){$('connection').textContent='Backend unreachable';throw Error('Cannot reach the PipelineMedic backend. Start the server on port 8067, then reload http://127.0.0.1:8067.');}
@@ -16,7 +18,7 @@ function tab(name){
 document.querySelectorAll('.tab').forEach(e=>e.hidden=e.id!==name);document.querySelectorAll('.navitem').forEach(e=>e.classList.toggle('active',e.dataset.tab===name));document.querySelectorAll('.navitem').forEach(e=>e.setAttribute('aria-current',e.dataset.tab===name?'page':'false'));if(name==='history')refresh()}
 document.querySelectorAll('[data-tab]').forEach(e=>e.onclick=()=>tab(e.dataset.tab));document.querySelectorAll('[data-go]').forEach(e=>e.onclick=()=>tab(e.dataset.go));
 document.querySelectorAll('.mode').forEach(e=>e.onclick=()=>{mode=e.dataset.mode;document.querySelectorAll('.mode').forEach(n=>n.classList.toggle('selected',n===e));$('liveDetails').hidden=mode!=='live';$('demoOptions').hidden=mode!=='demo';$('modeStat').textContent=mode==='live'?'Live':'Demo';$('modeNotice').textContent=mode==='demo'?'Simulation mode. Uses sample logs; no external API calls.':'Live mode discovers GitHub and OSV routes through Produck.';if(mode==='live'&&$('repo').value==='demo/python-api')$('repo').value='';});
-function render(run){current=run;$('runBadge').textContent=run.mode.toUpperCase()+' · '+run.status.toUpperCase();let t=$('trace');t.className='timeline';t.replaceChildren();for(const s of run.trace){let row=el('div','', 'step '+s.status),bullet=el('div',s.status==='failed'?'×':s.status==='ok'?'✓':'•','bullet'),info=el('div','');info.append(el('b',s.stage),el('small',s.detail));row.append(bullet,info,el('div',s.elapsed_ms==null?s.time:s.elapsed_ms+' ms','time'));t.append(row)}
+function render(run){current=run;$('runBadge').textContent=run.mode.toUpperCase()+' · '+run.status.toUpperCase();let t=$('trace');t.className='timeline';t.replaceChildren();if(run.statuses)t.append(statusList(run.statuses));for(const s of run.trace){let row=el('div','', 'step '+s.status),bullet=el('div',s.status==='failed'?'×':s.status==='ok'?'✓':'•','bullet'),info=el('div','');info.append(el('b',s.stage),el('small',s.detail));row.append(bullet,info,el('div',s.elapsed_ms==null?s.time:s.elapsed_ms+' ms','time'));t.append(row)}
  const d=$('diagnosis');d.className='';d.replaceChildren();$('diagTag').textContent=run.diagnosis?.eligible?'PATCH READY':'NO PATCH';if(run.diagnosis){d.append(el('h3',run.diagnosis.category),el('p',run.diagnosis.reason,'muted'));if(run.diagnosis.diff){const p=el('pre','','code');run.diagnosis.diff.split('\n').forEach(l=>p.append(el('span',l,'diffline '+(l.startsWith('+')?'plus':l.startsWith('-')?'minus':''))));d.append(p)}}
  if(run.logs){const details=document.createElement('details');details.append(el('summary','View CI log evidence'),el('pre',run.logs,'code'));d.append(details)}
  if(run.discovery_evidence){d.append(el('h3','Search evidence'),el('pre',run.discovery_evidence,'code'))} if(run.second_service_evidence){d.append(el('h3','Additional service evidence'),el('pre',run.second_service_evidence,'code'))}
@@ -39,10 +41,10 @@ function render(run){current=run;$('runBadge').textContent=run.mode.toUpperCase(
 }
 $('scenario').onchange=()=>{$('path').value=$('scenario').value==='dependency'?'requirements.txt':'.github/workflows/ci.yml'};
 $('runForm').onsubmit=async e=>{e.preventDefault();const b=$('start');b.disabled=true;b.textContent='Investigating…';try{render(await api('/api/runs',{mode,scenario:$('scenario').value,simulate_recovery:$('simulateRecovery').checked,repo:$('repo').value,run_id:$('runid').value,file_path:$('path').value}));await refresh()}catch(err){toast(err.message)}finally{b.disabled=false;b.textContent='▶ Inspect failure'}};
-$('checkTools').onclick=async()=>{try{$('toolsOutput').textContent='Connecting…';let r=await api('/api/tools');$('toolsOutput').textContent=JSON.stringify(r,null,2);$('connection').textContent='● MCP connection verified';$('connection').style.color='#47d7b0'}catch(e){$('toolsOutput').textContent=e.message;toast(e.message)}};
+$('checkTools').onclick=async()=>{try{$('toolsOutput').textContent='Connecting…';let r=await api('/api/tools');$('toolsOutput').textContent=JSON.stringify(r,null,2);$('connection').textContent='Produck tools listed · GitHub access not checked'}catch(e){$('toolsOutput').textContent=e.message;toast(e.message)}};
 $('discover').onclick=async()=>{try{$('discoverOutput').textContent='Searching…';let r=await api('/api/discover',{code:$('searchCode').value});$('discoverOutput').textContent=r.result}catch(e){$('discoverOutput').textContent=e.message}};
 async function refresh(){try{const list=await api('/api/runs');$('total').textContent=list.length;$('proposals').textContent=list.filter(r=>r.diagnosis?.eligible).length;$('submitted').textContent=list.filter(r=>r.status.startsWith('repair submitted')).length;const h=$('historyList');h.replaceChildren();h.className=list.length?'':'empty';if(!list.length)h.textContent='No runs yet.';list.forEach(r=>{const b=el('button','','historybtn');let l=el('div',r.repo+' #'+r.run_id);l.append(el('small',' · '+r.mode+' · '+r.id));b.append(l,el('span',r.status));b.onclick=()=>{render(r);tab('overview')};h.append(b)})}catch(e){toast(e.message)}}
-$('refresh').onclick=refresh;api('/api/status').then(r=>{$('connection').textContent=r.key_configured?'● API key loaded · verify router':'● Demo ready · API key missing'}).catch(e=>toast(e.message));refresh();
+$('refresh').onclick=refresh;api('/api/status').then(r=>{$('connection').textContent=r.key_configured?(r.key_matches_user_environment===false?'API key differs from your Windows setting · restart':'API key loaded · GitHub access not checked'):(r.restart_needed?'API key saved but not loaded · restart with Start-PipelineMedic.cmd':'Demo ready · API key missing')}).catch(e=>toast(e.message));refresh();
 
 
 // Produck account setup and real service checks; credentials remain server-side.
@@ -57,11 +59,11 @@ verify.onclick=async()=>{
  verify.disabled=true;receipts.textContent='Calling hosted MCP search and real GitHub / OSV APIs...';
  try{
   const repo=$('repo').value.startsWith('demo/')||!$('repo').value?'shivam62028/Quackathon-PipelineMedic':$('repo').value;
-  const r=await api('/api/produck/preflight',{repo});receipts.replaceChildren(el('p','LIVE CHECK — '+r.repo));
+  const r=await api('/api/produck/preflight',{repo});receipts.replaceChildren(el('p','LIVE CHECK — '+r.repo),statusList(r.statuses));
   for(const c of r.checks)receipts.append(el('p',(c.ok?'PASS: ':'FAILED: ')+c.name+' — '+c.detail));
   receipts.append(el('p',r.note||'Resolve the connection error and retry.'));
-  $('connection').textContent=r.repair_ready?'Produck read checks passed — every repair step has a route':'Produck integration needs attention';
- }catch(e){receipts.textContent=e.message}finally{verify.disabled=false}
+  const bad=r.statuses.find(s=>s.state==='failed');$('connection').textContent=r.repair_ready?'Read checks passed · writes not tested':'Needs attention: '+(bad?bad.label:'see checks');
+ }catch(e){receipts.replaceChildren(statusList([{label:'Backend',state:'failed',detail:e.message}]))}finally{verify.disabled=false}
 };
 setup.append(links,verify,receipts);$('routes').prepend(setup);
 const shortcut=el('button','Check Produck connection','secondary');shortcut.type='button';shortcut.onclick=()=>tab('routes');$('liveDetails').prepend(shortcut);

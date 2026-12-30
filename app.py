@@ -8,7 +8,8 @@ import uuid
 import difflib
 from pathlib import Path
 from typing import Any
-from github_flow import GitHubFlow
+from github_flow import GitHubFlow, ROUTES
+from produck_apps import AppToolError, ProduckAppTools
 import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
@@ -22,6 +23,29 @@ lock = asyncio.Lock()
 
 class RouterError(Exception):
     pass
+
+class RouteNotConnected(RouterError):
+    """The API key is valid, but Produck has no provider connection bound to the called route."""
+
+def http_failure(status,raw):
+    """Turn a Produck HTTP error into an error that names the layer that refused the request."""
+    try: error=json.loads(raw).get("error")
+    except (ValueError,AttributeError): error=None
+    if isinstance(error,dict):
+        detail=redact(error.get("message","unknown"))[:300]
+        if status==401:
+            return RouteNotConnected(f"Produck refused this route (HTTP 401: {detail}). The API key was accepted; "
+                "the route has no bound provider connection. The provider was not called.")
+        return RouterError(f"Produck returned HTTP {status}: {detail}")
+    if status==401: return RouterError("The Produck API key was rejected (HTTP 401). Check PRODUCK_API_KEY.")
+    return RouterError(f"Produck returned HTTP {status}"+(f": {redact(error)[:300]}" if error else "."))
+
+def retry_delay(status,raw,attempt):
+    """Honour Produck's rate-limit hint, capped at one minute."""
+    if status==429:
+        try: return min(max(float(json.loads(raw)["retry_after_seconds"]),0),60)
+        except (ValueError,KeyError,TypeError): pass
+    return 2**attempt
 
 class Produck:
     """Streamable HTTP MCP client. Never forwards credentials to another host."""
@@ -61,11 +85,12 @@ class Produck:
         for attempt in range(3 if retry else 1):
             try:
                 async with self.http.stream("POST",MCP_URL,json=payload,headers=headers) as res:
-                    if res.status_code in (429,502,503,504) and retry and attempt<2:
-                        await asyncio.sleep(2**attempt)
-                        continue
                     if res.status_code >= 400:
-                        raise RouterError(f"Produck returned HTTP {res.status_code}. Check key, permissions and route.")
+                        raw=await res.aread()
+                        if res.status_code in (429,502,503,504) and retry and attempt<2:
+                            await asyncio.sleep(retry_delay(res.status_code,raw,attempt))
+                            continue
+                        raise http_failure(res.status_code,raw)
                     self.session=res.headers.get("Mcp-Session-Id",self.session)
                     if notification: return {}
                     if "text/event-stream" in res.headers.get("content-type",""):
@@ -101,7 +126,8 @@ class Produck:
 def redact(value):
     text=str(value)
     text=re.sub(r"(?i)(bearer\s+)[a-z0-9._~+/-]+",r"\1[REDACTED]",text)
-    text=re.sub(r"(?i)(api[_-]?key|token|secret|password)\s*[:=]\s*[^\s,]+",r"\1=[REDACTED]",text)
+    text=re.sub(r"\b(gh[opsur]_|github_pat_)\w+","[REDACTED]",text)
+    text=re.sub(r'(?i)(api[_-]?key|token|secret|password)(["\']?)\s*[:=]\s*["\']?[^\s,"\']+["\']?',r"\1\2=[REDACTED]",text)
     return text
 
 def unwrap_router(data):
@@ -130,18 +156,23 @@ def render_code(template,context):
         return json.dumps(context[k],ensure_ascii=True)
     return re.sub(r"\{\{([a-z_]+)\}\}",repl,template)
 
-PACKAGES={"fastapi":"fastapi","uvicorn":"uvicorn","httpx":"httpx","requests":"requests",
-          "pytest":"pytest","pydantic":"pydantic","yaml":"PyYAML","dotenv":"python-dotenv"}
+# Import name -> reviewed PyPI package and exact version. A repair pins the version so that the
+# OSV lookup covers what CI installs. Versions checked on PyPI 2026-12-31.
+PACKAGES={"fastapi":("fastapi","0.170.8"),"uvicorn":("uvicorn","0.58.0"),"httpx":("httpx","0.29.0"),
+          "requests":("requests","2.34.2"),"pytest":("pytest","9.2.0"),"pydantic":("pydantic","2.14.4"),
+          "yaml":("PyYAML","6.0.5"),"dotenv":("python-dotenv","1.2.5")}
 def diagnose(logs,path,original):
     log=str(logs)
     replacement=original
     reason=""
     category=""
+    added=None
     match=re.search(r"ModuleNotFoundError: No module named ['\"]([a-zA-Z0-9_]+)['\"]",log)
     if match and path=="requirements.txt" and match[1] in PACKAGES:
-        package=PACKAGES[match[1]]
+        package,version=PACKAGES[match[1]]
         if not any(re.match(r"^"+re.escape(package)+r"(?:\s|[<>=!~;\[]|$)",line.strip(),re.I) for line in original.splitlines()):
-            replacement=original.rstrip()+"\n"+package+"\n"
+            replacement=(original.rstrip()+"\n" if original.strip() else "")+f"{package}=={version}\n"
+            added={"name":package,"version":version}
             reason=f"The test imports {match[1]} but {package} is absent from requirements.txt."
             category="Missing Python dependency"
     elif re.search(r"(unknown command|missing script).*build",log,re.I) and path.startswith(".github/workflows/"):
@@ -153,10 +184,10 @@ def diagnose(logs,path,original):
         reason="The workflow invokes pytest directly. Use the installed Python environment's module entrypoint."
         category="Incorrect test entrypoint"
     if replacement==original:
-        return {"category":"Needs investigation","reason":"No supported safe repair matched the evidence. Escalate to a developer.","diff":"","patched":original,"eligible":False}
+        return {"category":"Needs investigation","reason":"No supported safe repair matched the evidence. Escalate to a developer.","diff":"","patched":original,"eligible":False,"added":None}
     diff="".join(difflib.unified_diff(original.splitlines(True),replacement.splitlines(True),
           fromfile="a/"+path,tofile="b/"+path))
-    return {"category":category,"reason":reason,"diff":diff,"patched":replacement,"eligible":True}
+    return {"category":category,"reason":reason,"diff":diff,"patched":replacement,"eligible":True,"added":added}
 
 class SearchBody(BaseModel):
     code:str=Field(min_length=1,max_length=12000)
@@ -203,6 +234,10 @@ async def execute_step(run,router,label,template,ctx,retry=False):
     except Exception as exc:
         trace(run,label,"failed",str(exc),round((time.monotonic()-start)*1000))
         raise
+
+def route_trace(run):
+    """Record which Produck transport served each provider call."""
+    return lambda kind,via: trace(run,"Provider call: "+kind,"ok",via)
 
 def extract(data,field):
     if isinstance(data,str): return data
@@ -252,9 +287,13 @@ async def run_repair(body:RunBody):
                 trace(run,"Read CI evidence (attempt 2)","ok","SIMULATION: upstream recovered; fixture retrieved.")
             trace(run,"Read build logs + file","ok","Local demonstration data")
         elif not body.logs_code and not body.file_code:
-            async with Produck() as router:
-                flow=GitHubFlow(router,tool_data,RouterError)
+            async with Produck() as router, ProduckAppTools() as apps:
+                flow=GitHubFlow(router,tool_data,RouterError,apps,route_trace(run))
                 evidence=await flow.investigate(body.repo,body.run_id,body.file_path)
+                evidence["commit"]=await flow.commit_summary(body.repo,evidence["head_sha"])
+                # OSV must cover the version the patch adds, not only versions already pinned.
+                added=diagnose(evidence["logs"],body.file_path,evidence["content"])["added"]
+                if added: run["dependency_check"]=await flow.advisories(added["name"],added["version"])
                 run["github_evidence"]={k:v for k,v in evidence.items() if k not in ("logs","content")}
                 run["discovery_evidence"]=redact(evidence["discovery"])[:3000]
                 run["second_service_evidence"]=redact(evidence["advisories"])[:3000]
@@ -281,6 +320,11 @@ async def run_repair(body:RunBody):
         run["logs"]=redact(logs)[:20000]
         run["diagnosis"]=diagnose(logs,body.file_path,file)
         trace(run,"Diagnose failure","ok",run["diagnosis"]["category"])
+        check=run.get("dependency_check")
+        if check:
+            ids=", ".join(str(a.get("id","unknown")) for a in check["advisories"])
+            trace(run,"OSV check of added dependency","warning" if ids else "ok",f"{check['package']} {check['version']}: "+(ids or "no known advisories (not a malware scan)"))
+            if ids: run["diagnosis"].update(eligible=False,reason=f"{check['package']} {check['version']} has known advisories: {ids}. A developer must choose a version.")
         if run["diagnosis"]["eligible"]:
             rerun=diagnose(logs,body.file_path,run["diagnosis"]["patched"])
             if rerun["eligible"]: raise RouterError("Patch did not pass idempotence check.")
@@ -290,7 +334,7 @@ async def run_repair(body:RunBody):
             trace(run,"Repair scope","ok","Only dependency manifest or workflow command. No test changes or automatic merge.")
             run["status"]="awaiting approval"
         else:
-            trace(run,"Escalate","warning","Unsupported or already repaired")
+            trace(run,"Escalate","warning",run["diagnosis"]["reason"])
             run["status"]="needs developer"
     except Exception as exc:
         run["status"]="failed"; trace(run,"Run stopped","failed",str(exc))
@@ -317,10 +361,15 @@ async def approve_repair(ident:str,body:ActionBody):
          "patched":run["diagnosis"]["patched"],"diff":run["diagnosis"]["diff"],
          "branch":"pipelinemedic/"+ident,"reason":run["diagnosis"]["reason"]}
     try:
-        async with Produck() as router:
+        async with Produck() as router, ProduckAppTools() as apps:
             if run.get("github_evidence") and not body.code:
-                data=await GitHubFlow(router,tool_data,RouterError).publish(run)
+                flow=GitHubFlow(router,tool_data,RouterError,apps,route_trace(run))
+                await flow.discover()
+                data=await flow.publish(run)
                 run["pull_request"]=data
+                trace(run,"Open repair PR","ok",str(data["url"]))
+                files=await flow.changed_files(run)
+                trace(run,"Verify repair scope","ok","Only "+", ".join(files)+" differs from the failed commit")
             else:
                 if not body.code: raise RouterError("Custom investigation requires a reviewed publication snippet")
                 data=await execute_step(run,router,"Approved repair PR route",body.code,ctx)
@@ -328,6 +377,23 @@ async def approve_repair(ident:str,body:ActionBody):
             run["status"]="repair submitted · verify CI"
     except Exception as exc:
         trace(run,"Publication stopped","failed",str(exc)); run["status"]="publication failed · inspect remote state"
+    return run
+
+@app.post("/api/runs/{ident}/verify")
+async def verify_repair(ident:str):
+    """Read the CI result of the repair commit. Never merges."""
+    run=await get_run(ident)
+    if not (run.get("pull_request") or {}).get("commit"): raise HTTPException(409,"Run has no published repair commit.")
+    try:
+        async with Produck() as router, ProduckAppTools() as apps:
+            flow=GitHubFlow(router,tool_data,RouterError,apps)
+            await flow.discover()
+            run["ci"]=await flow.ci_result(run)
+    except Exception as exc: raise HTTPException(502,redact(exc))
+    state=run["ci"]["state"]
+    if state!="pending":
+        trace(run,"Repair CI","ok" if state=="passed" else "failed",", ".join(f"{r['name']} ({r['event']}): {r['conclusion']}" for r in run["ci"]["runs"]))
+    run["status"]={"passed":"repair submitted · CI passed · ready for review","failed":"repair submitted · CI failed","pending":"repair submitted · CI running"}[state]
     return run
 
 class PreflightBody(BaseModel):
@@ -339,26 +405,30 @@ async def produck_preflight(body:PreflightBody):
     owner,repo=body.repo.split("/")
     report={"simulated":False,"repo":body.repo,"checks":[],"repair_ready":False}
     try:
-        async with Produck() as router:
+        async with Produck() as router, ProduckAppTools() as apps:
             report["checks"].append({"name":"Hosted MCP connection","ok":True,"detail":", ".join(router.tools)})
-            flow=GitHubFlow(router,tool_data,RouterError)
+            served={}
+            flow=GitHubFlow(router,tool_data,RouterError,apps,lambda kind,via: served.update({kind:via}))
             try:
-                routes=await flow.discover()
-                report["routes"]=routes
+                await flow.discover()
+                report["routes"]=[{"operation":kind,"route":route,"auth_status":flow.auth.get(kind),"transport":flow.transport(kind)} for kind,route in ROUTES.items()]
                 report["checks"].append({"name":"Produck search","ok":True,"detail":"Discovered GitHub and OSV route schemas"})
             except Exception as exc:
                 report["checks"].append({"name":"Produck search","ok":False,"detail":redact(exc)})
             for name,kind,params,request_body,query in [
+                ("GitHub commit read","commit",{"owner":owner,"repo":repo,"ref":"HEAD"},None,None),
                 ("GitHub Actions read","runs",{"owner":owner,"repo":repo},None,{"per_page":1}),
                 ("GitHub repository file read","file",{"owner":owner,"repo":repo,"path":"requirements.txt"},None,None),
-                ("OSV dependency advisory lookup","osv",None,{"package":{"name":"httpx","ecosystem":"PyPI"},"version":"0.28.1"},None)]:
+                ("OSV dependency advisory lookup","osv",None,{"package":{"name":"httpx","ecosystem":"PyPI"},"version":"0.29.0"},None)]:
                 try:
                     await flow.call(kind,params,request_body,query)
-                    report["checks"].append({"name":name,"ok":True,"detail":"Real execute call returned a successful provider response"})
+                    report["checks"].append({"name":name,"ok":True,"detail":"Real provider response via "+served[kind]})
                 except Exception as exc:
                     report["checks"].append({"name":name,"ok":False,"detail":redact(exc)})
             report["read_ready"]=all(c["ok"] for c in report["checks"])
-            report["note"]="Read checks only. Log retrieval, PR publication and repaired CI still need end-to-end verification."
+            missing=[r["operation"] for r in report.get("routes",[]) if not r["transport"]]
+            report["repair_ready"]=report["read_ready"] and not missing
+            report["note"]=("No transport for: "+", ".join(missing)+"." if missing else "Every operation has a transport.")+" Read checks only; writes are not exercised here."
     except Exception as exc:
         report["checks"].append({"name":"Hosted MCP connection","ok":False,"detail":redact(exc)})
     return report

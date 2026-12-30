@@ -1,3 +1,5 @@
 # PipelineMedic demonstration fixture
 
-Copy this directory into a fresh repository you own, enable GitHub Actions, and push. The initial run should fail because httpx is missing. Use PipelineMedic to inspect the actual failing run, propose adding httpx, review package provenance and approve an isolated repair PR. Verify the PR CI becomes green before merging manually. This folder is only a template; no public repository, PR, or remote run has been created.
+`tests/test_url.py` imports httpx, but `requirements.txt` does not list it, so Demo CI fails on purpose. PipelineMedic inspects that failed run, proposes the missing dependency and opens a repair PR against this branch. A person decides whether to merge.
+
+The live copy is the `demo/failing-dependency` branch of shivam62028/Quackathon-PipelineMedic. That branch holds only this fixture, so the application CI on `main` is unaffected.

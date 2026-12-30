@@ -1,1 +1,1 @@
-# Intentionally missing httpx for the first CI run.
+idna==3.22

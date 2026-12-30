@@ -1,7 +1,6 @@
-const $=id=>document.getElementById(id);let mode='demo',current=null,routes={};
-try{routes=JSON.parse(localStorage.getItem('pm-routes')||'{}')}catch{}
-routes.searchCode ||= 'async () => ({github: await produck.search("Actions workflow logs repository contents",{provider:"github",limit:3}),osv: await produck.search("package version vulnerabilities",{provider:"osv",limit:3})})';
-const fields=['searchCode','logsCode','fileCode','serviceName','serviceCode'];fields.forEach(k=>$(k).value=routes[k]||'');
+const $=id=>document.getElementById(id);let mode='demo',current=null;
+try{localStorage.removeItem('pm-routes')}catch{} // Route snippets are no longer used.
+$('searchCode').value = 'async () => ({github: await produck.search("Actions workflow logs repository contents",{provider:"github",limit:3}),osv: await produck.search("package version vulnerabilities",{provider:"osv",limit:3})})';
 const el=(tag,txt,cls)=>{const e=document.createElement(tag);e.textContent=txt;if(cls)e.className=cls;return e};
 function toast(t){$('toast').textContent=t;$('toast').style.display='block';setTimeout(()=>$('toast').style.display='none',4500)}
 async function api(path,body){
@@ -19,14 +18,26 @@ function render(run){current=run;$('runBadge').textContent=run.mode.toUpperCase(
  if(run.logs){const details=document.createElement('details');details.append(el('summary','View CI log evidence'),el('pre',run.logs,'code'));d.append(details)}
  if(run.discovery_evidence){d.append(el('h3','Search evidence'),el('pre',run.discovery_evidence,'code'))} if(run.second_service_evidence){d.append(el('h3','Additional service evidence'),el('pre',run.second_service_evidence,'code'))}
  let a=$('approval');a.replaceChildren();if(run.mode!=='live'){a.append(el('div','Demo only. No external writes performed.','notice'));return}
- if(run.status==='awaiting approval'){a.append(el('div','Static validation passed. Actual CI tests must still run after publication.','notice'));const label=el('label',run.github_evidence?'Built-in GitHub repair flow: branch, commit, pull request':'Reviewed repair route code');const code=document.createElement('textarea');code.placeholder='Verified write snippet: {{repo}}, {{branch}}, {{file_path}}, {{patched}}, {{reason}}';a.append(label);if(!run.github_evidence)a.append(code);const check=document.createElement('input');check.type='checkbox';check.id='ack';const c=el('div','','check');const lab=el('label','I reviewed the exact route and authorize an isolated repair branch/PR.');lab.htmlFor='ack';c.append(check,lab);a.append(c);const b=el('button','Submit reviewed repair','primary');b.onclick=async()=>{if(!check.checked||(!run.github_evidence&&!code.value.trim()))return toast('Review route and check approval first.');b.disabled=true;try{render(await api('/api/runs/'+run.id+'/repair',{code:code.value,approved:true}));refresh()}catch(e){toast(e.message);b.disabled=false}};a.append(b)}
- else a.append(el('div',run.status,'notice'));if(run.write_receipt)a.append(el('pre',run.write_receipt,'code'));
+ if(run.status==='awaiting approval'){
+  a.append(el('div','Static validation passed. Actual CI tests must still run after publication.','notice'));
+  const check=document.createElement('input');check.type='checkbox';check.id='ack';
+  const lab=el('label','I reviewed the diff and authorize one isolated repair branch, commit and pull request.');lab.htmlFor='ack';
+  const c=el('div','','check');c.append(check,lab);a.append(c);
+  const b=el('button','Open repair PR','primary');
+  b.onclick=async()=>{if(!check.checked)return toast('Review the diff and check approval first.');b.disabled=true;try{render(await api('/api/runs/'+run.id+'/repair',{approved:true}));refresh()}catch(e){toast(e.message);b.disabled=false}};
+  a.append(b);
+ }
+ else a.append(el('div',run.status,'notice'));if(run.pull_request?.commit){
+  const pr=el('a','Repair PR #'+run.pull_request.number);pr.href=run.pull_request.url;pr.target='_blank';pr.rel='noopener noreferrer';a.append(pr);
+  const v=el('button','Check repair CI','secondary');v.onclick=async()=>{v.disabled=true;try{render(await api('/api/runs/'+run.id+'/verify',{}));refresh()}catch(e){toast(e.message);v.disabled=false}};a.append(v);
+  for(const r of run.ci?.runs||[]){const l=el('a',r.name+' ('+r.event+'): '+(r.conclusion||r.status),'notice');l.href=r.html_url;l.target='_blank';l.rel='noopener noreferrer';a.append(l)}
+ }
+ if(run.write_receipt)a.append(el('pre',run.write_receipt,'code'));
 }
 $('scenario').onchange=()=>{$('path').value=$('scenario').value==='dependency'?'requirements.txt':'.github/workflows/ci.yml'};
-$('runForm').onsubmit=async e=>{e.preventDefault();const b=$('start');b.disabled=true;b.textContent='Investigating…';try{render(await api('/api/runs',{mode,scenario:$('scenario').value,simulate_recovery:$('simulateRecovery').checked,search_code:'',repo:$('repo').value,run_id:$('runid').value,file_path:$('path').value,logs_code:'',file_code:'',second_service_name:'',second_service_code:''}));await refresh()}catch(err){toast(err.message)}finally{b.disabled=false;b.textContent='▶ Inspect failure'}};
+$('runForm').onsubmit=async e=>{e.preventDefault();const b=$('start');b.disabled=true;b.textContent='Investigating…';try{render(await api('/api/runs',{mode,scenario:$('scenario').value,simulate_recovery:$('simulateRecovery').checked,repo:$('repo').value,run_id:$('runid').value,file_path:$('path').value}));await refresh()}catch(err){toast(err.message)}finally{b.disabled=false;b.textContent='▶ Inspect failure'}};
 $('checkTools').onclick=async()=>{try{$('toolsOutput').textContent='Connecting…';let r=await api('/api/tools');$('toolsOutput').textContent=JSON.stringify(r,null,2);$('connection').textContent='● MCP connection verified';$('connection').style.color='#47d7b0'}catch(e){$('toolsOutput').textContent=e.message;toast(e.message)}};
 $('discover').onclick=async()=>{try{$('discoverOutput').textContent='Searching…';let r=await api('/api/discover',{code:$('searchCode').value});$('discoverOutput').textContent=r.result}catch(e){$('discoverOutput').textContent=e.message}};
-$('saveRoutes').onclick=()=>{fields.forEach(k=>routes[k]=$(k).value);localStorage.setItem('pm-routes',JSON.stringify(routes));$('routeStatus').textContent=' Saved in this browser. No credentials stored.';toast('Route bindings saved')};
 async function refresh(){try{const list=await api('/api/runs');$('total').textContent=list.length;$('proposals').textContent=list.filter(r=>r.diagnosis?.eligible).length;$('submitted').textContent=list.filter(r=>r.status.startsWith('repair submitted')).length;const h=$('historyList');h.replaceChildren();h.className=list.length?'':'empty';if(!list.length)h.textContent='No runs yet.';list.forEach(r=>{const b=el('button','','historybtn');let l=el('div',r.repo+' #'+r.run_id);l.append(el('small',' · '+r.mode+' · '+r.id));b.append(l,el('span',r.status));b.onclick=()=>{render(r);tab('overview')};h.append(b)})}catch(e){toast(e.message)}}
 $('refresh').onclick=refresh;api('/api/status').then(r=>{$('connection').textContent=r.key_configured?'● API key loaded · verify router':'● Demo ready · API key missing'}).catch(e=>toast(e.message));refresh();
 
@@ -46,7 +57,7 @@ verify.onclick=async()=>{
   const r=await api('/api/produck/preflight',{repo});receipts.replaceChildren(el('p','LIVE CHECK — '+r.repo));
   for(const c of r.checks)receipts.append(el('p',(c.ok?'PASS: ':'FAILED: ')+c.name+' — '+c.detail));
   receipts.append(el('p',r.note||'Resolve the connection error and retry.'));
-  $('connection').textContent=r.read_ready?'Produck read checks passed — repair verification pending':'Produck integration needs attention';
+  $('connection').textContent=r.repair_ready?'Produck read checks passed — every repair step has a route':'Produck integration needs attention';
  }catch(e){receipts.textContent=e.message}finally{verify.disabled=false}
 };
 setup.append(links,verify,receipts);$('routes').prepend(setup);

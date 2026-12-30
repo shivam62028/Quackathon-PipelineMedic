@@ -16,15 +16,31 @@ Open http://127.0.0.1:8067. Demo mode needs no API key. Choose a missing Python 
 
 ## Live Produck setup
 
-Set PRODUCK_API_KEY in the backend environment. Never commit credentials. Connect GitHub in Produck Connections. The MCP routes tab lists actual tool schemas and lets you discover routes using search. The default live investigation uses built-in GitHub and OSV adapters. Enter a failed run ID and requirements.txt; no route snippets are needed. At least one existing pinned Python dependency is required for the OSV query.
+1. Set PRODUCK_API_KEY in the backend environment. Never commit credentials.
+2. Connect GitHub in [Produck Connections](https://agentic.tryproduck.com/dashboard/connections).
+3. Install the Produck plugin and link this computer, so that the `produck` command is on PATH.
+4. Choose **Live Produck MCP**, then enter a repository, a failed run ID and `requirements.txt` or a workflow file. No route code is needed.
+5. Review the diff, approve it, then use **Check repair CI** after the PR opens.
 
-Search and execute accept async JavaScript functions. Template placeholders such as `{{repo}}`, `{{run_id}}`, `{{file_path}}` and `{{logs}}` are JSON-escaped by the backend; do not quote them again. Read snippets must return a string or an object containing `logs` or `content`. Publication snippets must create an isolated branch, update the proposed file and open a PR; the explicit approval checkbox is required. The console runs trusted operator-authored snippets, not untrusted code.
+**Check live Produck integration** on the MCP routes page runs real read checks and shows which transport serves each one. `python live_check.py [owner/repo]` does the same from a terminal.
 
 ## Verified status
 
-Real Produck initialization, search, GitHub authenticated account verification and OSV dependency lookup succeeded during development. Public GitHub metadata also succeeded before connection, but a later request returned 403. GitHub repository listing succeeded after authorization. Repository contents and Actions routes still return HTTP 401 through Produck, so the full repair PR and green CI sequence is not verified. A connected GitHub browser session alone does not resolve this route authorization issue.
+The full chain ran against real services on 2026-12-31 (IST). These are external results, not mocks:
 
-The diagnosis engine is deterministic and rule-based. Static/idempotence checks do not establish that CI passes. The known-package allowlist is not a malware scan; OSV checks known advisories for a specific package/version. New package versions and provenance require review. There is no auto-merge or production deployment.
+| Step | Evidence |
+| --- | --- |
+| Deliberately failed run | [Demo CI run 52857215150](https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/52857215150) on `demo/failing-dependency` |
+| Repair PR, one line in `requirements.txt` | [PR #1](https://github.com/shivam62028/Quackathon-PipelineMedic/pull/1), left open for a person to merge |
+| Passing repaired run (pull request) | [Demo CI run 52857400739](https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/52857400739) |
+| Passing repaired run (push) | [Demo CI run 52857393059](https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/52857393059) |
+| OSV lookup | httpx 0.29.0 and idna 3.22: no known advisories. Control query, requests 2.19.0: 10 advisories |
+
+Creating the repair branch also triggered [run 52857381725](https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/52857381725), which failed as expected: at that moment the branch still pointed at the broken commit.
+
+Only the missing-dependency repair has been verified live. The npm and pytest repairs are covered by local demo and unit tests.
+
+The diagnosis engine is deterministic and rule-based. Static and idempotence checks do not establish that CI passes; only the CI run does. The known-package allowlist is not a malware scan. OSV reports known advisories for one exact version and says nothing about unknown or malicious code. There is no auto-merge or deployment.
 
 ## Tests and evidence
 
@@ -32,24 +48,55 @@ The diagnosis engine is deterministic and rule-based. Static/idempotence checks 
 python -m unittest discover -s tests -v
 ```
 
-The main CI workflow runs application tests and Python compilation. Run `python live_check.py` with your own Produck key to save fresh sanitized receipts locally. Local account inventories and machine-specific receipts are excluded from this repository.
+These tests use mocks and never contact Produck or GitHub. The main CI workflow runs them and compiles the Python files. Run `python live_check.py` with your own Produck key for a real read-only check, saved locally. Local account inventories and machine-specific receipts are excluded from this repository.
 
-`examples/demo-repo` contains an intentionally failing fixture with httpx missing from requirements. Copy it into a separate demo repository to demonstrate failure, repair PR and passing CI. Its nested workflow is a template and is not active in this application repository.
+`examples/demo-repo` is the intentionally failing fixture. Its live copy is the `demo/failing-dependency` branch, which holds only the fixture, so the application CI on `main` never runs it.
 
 ## Limitations
 
-Localhost console only: production authentication and hosting hardening are not implemented. Run history is in memory. Route bindings are stored in browser local storage; do not include credentials in them. Live repair routes require integration verification. No submission video has been produced.
+- Localhost console only. Production authentication and hosting hardening are not implemented.
+- Run history is in memory.
+- Repairs need the linked Produck plugin while the hosted routes stay unbound. With only an API key, a live run stops with an error that names the unbound route.
+- Produck cuts app tool results at 50,000 characters. A longer job log stops the run instead of being diagnosed from partial text.
+- Repairs cover a missing allowlisted Python package, `npm build`, and a bare `pytest` command.
+- No submission video has been produced.
 
 ## Hackathon alignment
 
-PipelineMedic targets the kickoff deck's useful end-to-end product, multi-service Produck search/execute, and reliability criteria. The no-key demo is a simulation; live receipts and a verified repair PR are still needed for the complete submission.
+PipelineMedic targets the kickoff deck's useful end-to-end product, multi-service Produck search/execute, and reliability criteria. The no-key demo is a simulation. The live evidence is listed under Verified status.
 
 ## Built-in repair adapter
 
-The adapter discovers routes, reads the failed job and source file at the run commit, checks existing pinned dependencies with OSV, proposes a patch and publishes an isolated branch and PR after approval. Publication checks the source SHA for concurrent changes. Writes are not automatically retried. Redirect-only log routes stop with an explicit error because this router does not return usable log text. The managed GitHub route authorization problem still prevents remote end-to-end verification.
+For each operation the adapter asks Produck `search` for the route's `auth_status`, then picks a transport:
 
-## Produck dashboard in the app
+| Operation | Hosted `auth_status` | Transport used |
+| --- | --- | --- |
+| Route discovery | n/a | hosted `search` |
+| OSV query | public | hosted `execute` |
+| Commit details, repair scope comparison | ready | hosted `execute` |
+| Actions runs, jobs, job logs | connect_required | Produck app tools |
+| File at the run commit | connect_required | Produck app tools |
+| Create branch, commit file, open PR | connect_required | Produck app tools |
 
-The MCP routes page now includes Dashboard, API keys, Connections and Usage links plus **Check live Produck integration**. This performs real search and execute requests for GitHub Actions, repository file access and an OSV query. Each provider result is displayed separately. Passing read checks does not claim a successful repair. The API key stays in the backend environment; dashboard login cookies are never copied into PipelineMedic.
+If Produck later binds the remaining routes, they move to hosted `execute` without a code change. The hosted job-log route is untested and may return a redirect, which stops the run with an error.
 
-The dashboard manages your Produck account; the application calls the hosted endpoint https://agentic.tryproduck.com/mcp. A dashboard link alone is not an API integration.
+Produck app tools are served by Produck's own local MCP server (`produck mcp`, from the plugin). They use the same connected GitHub account. PipelineMedic never sees a GitHub token.
+
+Safeguards:
+
+- The added dependency is pinned, and that exact version is checked with OSV. Any known advisory blocks the repair.
+- The source file SHA is checked again before publishing. PipelineMedic never retries a write. Produck's file tool may retry its own commit after a conflict, which can only touch the repair branch.
+- Before the commit, the adapter confirms that the repair branch exists and holds the inspected file. Without this, the app tool would write to the default branch if the repair branch were missing.
+- After the commit, a hosted comparison confirms that only the approved file changed.
+- CI counts as passed only when the workflow that failed succeeds on the repair commit and no other run on it fails.
+
+## Why hosted GitHub routes return HTTP 401
+
+This is a route-binding gap in Produck's hosted router, not a GitHub permission problem or a bad API key. Checked on 2026-12-31:
+
+- A missing or invalid API key returns `{"error":"unauthorized"}`. The failing routes return a different body with a valid key: `{"jsonrpc":"2.0","id":4,"error":{"code":-32000,"message":"access denied, not authenticated"}}`.
+- The GitHub connection is active: hosted `GET /user`, `/user/repos` and `/repos/{owner}/{repo}/commits` return 200 with it.
+- Every operation in GitHub's REST description was looked up with `getRoute`. For this connected account 10 managed routes are `ready`, all of them GET, and 1,262 are `connect_required`.
+- The same connected account reads Actions runs, job logs and file contents, and creates branches, commits and PRs, through Produck's app tools.
+
+Produck's dashboard also offers a custom service connection with a bearer token. It has not been tested here.

@@ -86,6 +86,8 @@ class ProduckAppTools:
         result = await self._rpc("tools/call", {"name": "produck_run_app_tool",
                                                 "arguments": {"tool": tool, "arguments": arguments}})
         texts = [c.get("text", "") for c in result.get("content", []) if c.get("type") == "text"]
+        if any("Daemon fetch failed" in t and "ECONNREFUSED" in t for t in texts):
+            raise AppToolError("Produck's local service is not running. Start it with `produck daemon`, then retry.")
         # Provider errors arrive as plain text without isError, so only Produck's receipt counts as success.
         if result.get("isError") or len(texts) < 2 or not texts[0].startswith("Produck ran " + tool + " "):
             raise AppToolError(f"{tool}: " + (" ".join(texts) or "empty response")[:300])

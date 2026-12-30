@@ -18,7 +18,7 @@ Open http://127.0.0.1:8067. Demo mode needs no API key. Choose a missing Python 
 
 1. Set PRODUCK_API_KEY in the backend environment. Never commit credentials.
 2. Connect GitHub in [Produck Connections](https://agentic.tryproduck.com/dashboard/connections).
-3. Install the Produck plugin and link this computer, so that the `produck` command is on PATH.
+3. Install the Produck plugin and link this computer, so that the `produck` command is on PATH. Its local service must be running; if it is not, start it with `produck daemon` in a separate terminal and leave that open.
 4. Choose **Live Produck MCP**, then enter a repository, a failed run ID and `requirements.txt` or a workflow file. No route code is needed.
 5. Review the diff, approve it, then use **Check repair CI** after the PR opens.
 

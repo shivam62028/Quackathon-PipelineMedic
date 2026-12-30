@@ -10,9 +10,12 @@ async function api(path,body){
  if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:JSON.stringify(data.detail));return data;
 }
 
-function tab(name){document.querySelectorAll('.tab').forEach(e=>e.hidden=e.id!==name);document.querySelectorAll('.navitem').forEach(e=>e.classList.toggle('active',e.dataset.tab===name));if(name==='history')refresh()}
+function tab(name){
+ const headings={overview:['Repair console','Get your builds back on track.','Find the cause. Review the fix. Ship with confidence.'],routes:['Integrations','One connection. A clearer picture.','Connect Produck and verify the services behind your repairs.'],history:['Run history','Every investigation, in one place.','Revisit evidence, proposed patches, and publication results.']};
+ const h=headings[name];if(h){$('breadcrumb').textContent=h[0];$('pageTitle').textContent=h[1];$('pageDescription').textContent=h[2];}
+document.querySelectorAll('.tab').forEach(e=>e.hidden=e.id!==name);document.querySelectorAll('.navitem').forEach(e=>e.classList.toggle('active',e.dataset.tab===name));document.querySelectorAll('.navitem').forEach(e=>e.setAttribute('aria-current',e.dataset.tab===name?'page':'false'));if(name==='history')refresh()}
 document.querySelectorAll('[data-tab]').forEach(e=>e.onclick=()=>tab(e.dataset.tab));document.querySelectorAll('[data-go]').forEach(e=>e.onclick=()=>tab(e.dataset.go));
-document.querySelectorAll('.mode').forEach(e=>e.onclick=()=>{mode=e.dataset.mode;document.querySelectorAll('.mode').forEach(n=>n.classList.toggle('selected',n===e));$('liveDetails').hidden=mode!=='live';$('demoOptions').hidden=mode!=='demo';$('modeStat').textContent=mode==='live'?'Live':'Demo';$('modeNotice').textContent=mode==='demo'?'Demo uses local fixture data and never contacts external APIs.':'Live mode discovers GitHub and OSV routes through Produck.';if(mode==='live'&&$('repo').value==='demo/python-api')$('repo').value='';});
+document.querySelectorAll('.mode').forEach(e=>e.onclick=()=>{mode=e.dataset.mode;document.querySelectorAll('.mode').forEach(n=>n.classList.toggle('selected',n===e));$('liveDetails').hidden=mode!=='live';$('demoOptions').hidden=mode!=='demo';$('modeStat').textContent=mode==='live'?'Live':'Demo';$('modeNotice').textContent=mode==='demo'?'Simulation mode. Uses sample logs; no external API calls.':'Live mode discovers GitHub and OSV routes through Produck.';if(mode==='live'&&$('repo').value==='demo/python-api')$('repo').value='';});
 function render(run){current=run;$('runBadge').textContent=run.mode.toUpperCase()+' · '+run.status.toUpperCase();let t=$('trace');t.className='timeline';t.replaceChildren();for(const s of run.trace){let row=el('div','', 'step '+s.status),bullet=el('div',s.status==='failed'?'×':s.status==='ok'?'✓':'•','bullet'),info=el('div','');info.append(el('b',s.stage),el('small',s.detail));row.append(bullet,info,el('div',s.elapsed_ms==null?s.time:s.elapsed_ms+' ms','time'));t.append(row)}
  const d=$('diagnosis');d.className='';d.replaceChildren();$('diagTag').textContent=run.diagnosis?.eligible?'PATCH READY':'NO PATCH';if(run.diagnosis){d.append(el('h3',run.diagnosis.category),el('p',run.diagnosis.reason,'muted'));if(run.diagnosis.diff){const p=el('pre','','code');run.diagnosis.diff.split('\n').forEach(l=>p.append(el('span',l,'diffline '+(l.startsWith('+')?'plus':l.startsWith('-')?'minus':''))));d.append(p)}}
  if(run.logs){const details=document.createElement('details');details.append(el('summary','View CI log evidence'),el('pre',run.logs,'code'));d.append(details)}
@@ -43,7 +46,7 @@ $('refresh').onclick=refresh;api('/api/status').then(r=>{$('connection').textCon
 
 
 // Produck account setup and real service checks; credentials remain server-side.
-const setup=el('article','','panel');
+const setup=el('article','','panel integration-setup');
 setup.append(el('h2','Produck integration'),el('p','Manage your API key and GitHub connection in Produck, then check the services used by PipelineMedic.','muted'));
 const links=el('div','','modes');
 for(const [label,url] of [['Dashboard','https://agentic.tryproduck.com/dashboard'],['API keys','https://agentic.tryproduck.com/dashboard/api-keys'],['Connections','https://agentic.tryproduck.com/dashboard/connections'],['Usage','https://agentic.tryproduck.com/dashboard/usage']]){
@@ -61,4 +64,4 @@ verify.onclick=async()=>{
  }catch(e){receipts.textContent=e.message}finally{verify.disabled=false}
 };
 setup.append(links,verify,receipts);$('routes').prepend(setup);
-const shortcut=el('button','Produck setup & live checks','secondary');shortcut.onclick=()=>tab('routes');$('liveDetails').prepend(shortcut);
+const shortcut=el('button','Check Produck connection','secondary');shortcut.type='button';shortcut.onclick=()=>tab('routes');$('liveDetails').prepend(shortcut);

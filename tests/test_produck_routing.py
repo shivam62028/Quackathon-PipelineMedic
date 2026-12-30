@@ -138,6 +138,11 @@ class AppToolResultTests(unittest.TestCase):
         with self.assertRaisesRegex(AppToolError, "Not Found"):
             self.run_tool({"content": [{"type": "text", "text": '{"message":"Not Found","status":"404"}'}]})
 
+    def test_stopped_produck_service_says_how_to_start_it(self):
+        with self.assertRaisesRegex(AppToolError, "produck daemon"):
+            self.run_tool({"isError": True, "content": [{"type": "text", "text":
+                "Daemon fetch failed: POST http://127.0.0.1:7457/connections/run (code=ECONNREFUSED; timeout=no)"}]})
+
     def test_truncated_result_is_a_failure(self):
         with self.assertRaisesRegex(AppToolError, "50,000"):
             self.run_tool({"content": [{"type": "text", "text": "Produck ran GITHUB_X of github."},

@@ -18,11 +18,13 @@ Open http://127.0.0.1:8067. Demo mode needs no API key. Choose a missing Python 
 
 1. Set PRODUCK_API_KEY in the backend environment. Never commit credentials.
 2. Connect GitHub in [Produck Connections](https://agentic.tryproduck.com/dashboard/connections).
-3. Install the Produck plugin and link this computer, so that the `produck` command is on PATH. Its local service must be running; if it is not, start it with `produck daemon` in a separate terminal and leave that open.
-4. Choose **Live Produck MCP**, then enter a repository, a failed run ID and `requirements.txt` or a workflow file. No route code is needed.
+3. Install the Produck plugin and link this computer. The backend finds the `produck` command on PATH or in `~/.produck/bin`. Produck's local service must be running: `Start-PipelineMedic.cmd` starts it in a minimized window if needed, or run `produck daemon` in a separate terminal and leave that open.
+4. Choose **Live repository**, then enter a repository, a failed run ID and `requirements.txt` or a workflow file. No route code is needed.
 5. Review the diff, approve it, then use **Check repair CI** after the PR opens.
 
-**Check live Produck integration** on the MCP routes page runs real read checks and shows which transport serves each one. `python live_check.py [owner/repo]` does the same from a terminal.
+**Check live Produck integration** on the Integrations page runs real read checks and shows which transport serves each one. `python live_check.py [owner/repo]` does the same from a terminal.
+
+Each layer has its own status: backend, Produck authentication, route discovery, GitHub route authorization, provider execution, complete evidence, repair publication and repair CI. A working layer never marks the next one as working. Listing the MCP tools proves only that the key was accepted.
 
 ## Verified status
 
@@ -38,6 +40,8 @@ The full chain ran against real services on 2026-12-31 (IST). These are external
 
 Creating the repair branch also triggered [run 52857381725](https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/52857381725), which failed as expected: at that moment the branch still pointed at the broken commit.
 
+After the later changes to transport lookup, truncation and write handling, these parts were run again against real services: the preflight, the investigation of run 52857215150 up to the approval step, and, read-only against PR #1, the scope check, patch check, CI result and lost-response lookups. The changed publishing code has not opened a new PR; its write handling is covered by mocked tests.
+
 Only the missing-dependency repair has been verified live. The npm and pytest repairs are covered by local demo and unit tests.
 
 The diagnosis engine is deterministic and rule-based. Static and idempotence checks do not establish that CI passes; only the CI run does. The known-package allowlist is not a malware scan. OSV reports known advisories for one exact version and says nothing about unknown or malicious code. There is no auto-merge or deployment.
@@ -48,7 +52,13 @@ The diagnosis engine is deterministic and rule-based. Static and idempotence che
 python -m unittest discover -s tests -v
 ```
 
-These tests use mocks and never contact Produck or GitHub. The main CI workflow runs them and compiles the Python files. Run `python live_check.py` with your own Produck key for a real read-only check, saved locally. Local account inventories and machine-specific receipts are excluded from this repository.
+There are three kinds of evidence, and they are kept apart:
+
+- **Simulated:** demo mode uses fixtures and labels them. It shows no live statuses.
+- **Mocked:** the unit tests script every Produck and GitHub response. They never contact either service.
+- **Real:** the links under Verified status, and the output of `live_check.py`.
+
+A live run never falls back to fixtures; it stops with an error. The main CI workflow runs them and compiles the Python files. Run `python live_check.py` with your own Produck key for a real read-only check, saved locally. Local account inventories and machine-specific receipts are excluded from this repository.
 
 `examples/demo-repo` is the intentionally failing fixture. Its live copy is the `demo/failing-dependency` branch, which holds only the fixture, so the application CI on `main` never runs it.
 
@@ -57,7 +67,7 @@ These tests use mocks and never contact Produck or GitHub. The main CI workflow 
 - Localhost console only. Production authentication and hosting hardening are not implemented.
 - Run history is in memory.
 - Repairs need the linked Produck plugin while the hosted routes stay unbound. With only an API key, a live run stops with an error that names the unbound route.
-- Produck cuts app tool results at 50,000 characters. A longer job log stops the run instead of being diagnosed from partial text.
+- Produck cuts results at 50,000 characters. Lists are read in small pages, but a job log cannot be paged, so a longer one stops the run instead of being diagnosed from partial text.
 - Repairs cover a missing allowlisted Python package, `npm build`, and a bare `pytest` command.
 - No submission video has been produced.
 
@@ -73,7 +83,8 @@ For each operation the adapter asks Produck `search` for the route's `auth_statu
 | --- | --- | --- |
 | Route discovery | n/a | hosted `search` |
 | OSV query | public | hosted `execute` |
-| Commit details, repair scope comparison | ready | hosted `execute` |
+| Connected account, commit details, repair scope comparison | ready | hosted `execute` |
+| Find a PR by its branch, after a lost response | public | hosted `execute` |
 | Actions runs, jobs, job logs | connect_required | Produck app tools |
 | File at the run commit | connect_required | Produck app tools |
 | Create branch, commit file, open PR | connect_required | Produck app tools |
@@ -87,8 +98,15 @@ Safeguards:
 - The added dependency is pinned, and that exact version is checked with OSV. Any known advisory blocks the repair.
 - The source file SHA is checked again before publishing. PipelineMedic never retries a write. Produck's file tool may retry its own commit after a conflict, which can only touch the repair branch.
 - Before the commit, the adapter confirms that the repair branch exists and holds the inspected file. Without this, the app tool would write to the default branch if the repair branch were missing.
-- After the commit, a hosted comparison confirms that only the approved file changed.
+- After the commit, a hosted comparison confirms that the branch is one commit ahead and that only the approved file changed. The published file must equal the approved patch.
+- If the response to a write is lost, the adapter reads GitHub to learn what happened. If GitHub does not confirm the write, the run stops with an unknown outcome and cannot be resubmitted.
+- File contents must match their Git SHA, and a commit must match the SHA that was requested.
+- The hosted routes and the app tools must use the same GitHub account.
 - CI counts as passed only when the workflow that failed succeeds on the repair commit and no other run on it fails.
+
+## Truncated responses
+
+Produck cuts a provider body at 50,000 characters before code inside hosted `execute` can read it. Projecting fields there cannot recover a cut body, so the request itself has to be small. Measured on 2026-12-31 for commit `6c71bd1`: the default request was cut at 50,000 characters, while `per_page=1`, which limits the file list, returned 6,062 complete characters. The adapter still projects results to the fields it needs, and still refuses any response marked `body_truncated`.
 
 ## Why hosted GitHub routes return HTTP 401
 
@@ -98,5 +116,7 @@ This is a route-binding gap in Produck's hosted router, not a GitHub permission 
 - The GitHub connection is active: hosted `GET /user`, `/user/repos` and `/repos/{owner}/{repo}/commits` return 200 with it.
 - Every operation in GitHub's REST description was looked up with `getRoute`. For this connected account 10 managed routes are `ready`, all of them GET, and 1,262 are `connect_required`.
 - The same connected account reads Actions runs, job logs and file contents, and creates branches, commits and PRs, through Produck's app tools.
+
+The hosted `actions/runs` route was called again on 2026-12-31 after these changes and still returned HTTP 401. Nothing in this repository fixes that; the app tools work around it.
 
 Produck's dashboard also offers a custom service connection with a bearer token. It has not been tested here.

@@ -17,6 +17,12 @@ class RepairTests(unittest.TestCase):
         self.assertEqual(render_code("x({{repo}})",{"repo":'a"b'}),'x("a\\"b")')
     def test_missing_template_value(self):
         with self.assertRaises(RouterError):render_code("{{unknown}}",{})
+    def test_repository_url_normalization(self):
+        from app import normalize_repo
+        from fastapi import HTTPException
+        self.assertEqual(normalize_repo("https://github.com/shivam62028/Quackathon-PipelineMedic/actions"),"shivam62028/Quackathon-PipelineMedic")
+        self.assertEqual(normalize_repo("o/r.git"),"o/r")
+        with self.assertRaises(HTTPException): normalize_repo("https://example.com/o/r")
     def test_scope(self):
         self.assertFalse(valid_path("../secret"));self.assertTrue(valid_path(".github/workflows/ci.yml"))
 if __name__=="__main__":unittest.main()

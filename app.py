@@ -176,6 +176,21 @@ class ActionBody(BaseModel):
     code:str=Field(default="",max_length=12000)
     approved:bool=False
 
+def normalize_repo(value):
+    value=value.strip().rstrip("/")
+    if value.startswith(("https://", "http://")):
+        from urllib.parse import urlparse
+        parsed=urlparse(value)
+        if parsed.hostname!="github.com" or parsed.username or parsed.password:
+            raise HTTPException(400,"Use a github.com repository URL or owner/repository.")
+        parts=parsed.path.strip("/").split("/")
+        if len(parts)<2: raise HTTPException(400,"Repository URL needs owner and repository.")
+        value="/".join(parts[:2])
+    if value.endswith(".git"): value=value[:-4]
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+",value):
+        raise HTTPException(400,"Enter owner/repository or paste its GitHub URL.")
+    return value
+
 def valid_path(p):
     return p=="requirements.txt" or bool(re.fullmatch(r"\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml",p))
 
@@ -217,7 +232,8 @@ async def run_repair(body:RunBody):
     if body.mode=="demo":
         body.file_path="requirements.txt" if body.scenario=="dependency" else ".github/workflows/ci.yml"
     if not valid_path(body.file_path): raise HTTPException(400,"Only requirements.txt or a workflow YAML file is supported.")
-    if not re.fullmatch(r"[\w.-]+/[\w.-]+",body.repo): raise HTTPException(400,"Enter owner/repository.")
+    body.repo=normalize_repo(body.repo)
+    if body.mode=="live" and not body.run_id.isdecimal(): raise HTTPException(400,"CI run ID must be the number in /actions/runs/NUMBER.")
     run={"id":uuid.uuid4().hex[:10],"repo":body.repo,"run_id":body.run_id,"mode":body.mode,
          "file_path":body.file_path,"status":"investigating","trace":[],"diagnosis":None,"created":time.time()}
     async with lock: runs[run["id"]]=run
@@ -319,7 +335,7 @@ class PreflightBody(BaseModel):
 
 @app.post("/api/produck/preflight")
 async def produck_preflight(body:PreflightBody):
-    if not re.fullmatch(r"[\w.-]+/[\w.-]+",body.repo): raise HTTPException(400,"Enter owner/repository")
+    body.repo=normalize_repo(body.repo)
     owner,repo=body.repo.split("/")
     report={"simulated":False,"repo":body.repo,"checks":[],"repair_ready":False}
     try:

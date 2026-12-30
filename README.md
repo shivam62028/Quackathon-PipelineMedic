@@ -40,7 +40,17 @@ The full chain ran against real services on 2026-12-31 (IST). These are external
 
 Creating the repair branch also triggered [run 52857381725](https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/52857381725), which failed as expected: at that moment the branch still pointed at the broken commit.
 
-After the later changes to transport lookup, truncation and write handling, these parts were run again against real services: the preflight, the investigation of run 52857215150 up to the approval step, and, read-only against PR #1, the scope check, patch check, CI result and lost-response lookups. The changed publishing code has not opened a new PR; its write handling is covered by mocked tests.
+After the later changes to transport lookup, truncation and write handling, the full chain ran again from the same failed run:
+
+| Step | Evidence |
+| --- | --- |
+| Repair PR, the same one-line change | [PR #3](https://github.com/shivam62028/Quackathon-PipelineMedic/pull/3), left open. The app confirmed that it holds exactly the approved patch |
+| Passing repaired run (pull request) | [Demo CI run 52863579839](https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/52863579839) |
+| Passing repaired run (push) | [Demo CI run 52863573358](https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/52863573358) |
+
+As before, creating the branch triggered a run on the still-broken commit, which failed as expected: [run 52863562796](https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/52863562796).
+
+No write response was lost in these runs, so recovery from a lost response is covered only by mocked tests and by read-only checks of its lookups against PR #1.
 
 Only the missing-dependency repair has been verified live. The npm and pytest repairs are covered by local demo and unit tests.
 

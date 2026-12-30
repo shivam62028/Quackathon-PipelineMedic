@@ -3,9 +3,11 @@ import base64
 import hashlib
 import json
 import re
+import time
 
 ROUTES = {
     "account": "github:get:/user",
+    "repos": "github:get:/user/repos",
     "runs": "github:get:/repos/{owner}/{repo}/actions/runs",
     "jobs": "github:get:/repos/{owner}/{repo}/actions/runs/{run_id}/jobs",
     "logs": "github:get:/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
@@ -19,7 +21,8 @@ ROUTES = {
     "osv": "osv:post:/v1/query",
 }
 WRITES = ("branch", "write", "pr")
-REQUIRED = tuple(kind for kind in ROUTES if kind != "account")  # "account" only cross-checks identities.
+# A repair does not need these: "account" only cross-checks identities, "repos" only fills a picker.
+REQUIRED = tuple(kind for kind in ROUTES if kind not in ("account", "repos"))
 
 # The same operations as Produck app tools. Argument names match GitHub's REST parameters.
 APP_TOOLS = {
@@ -37,8 +40,10 @@ APP_TOOLS = {
 # itself must be small (per_page), and body_truncated is still checked first.
 PROJECT = {
     "account": "({login:b.login})",
+    "repos": "(Array.isArray(b)?b:b.repositories).map(r=>({full_name:r.full_name,private:r.private}))",
     "runs": "({total_count:b.total_count,workflow_runs:b.workflow_runs.map(r=>({id:r.id,name:r.name,event:r.event,"
-            "status:r.status,conclusion:r.conclusion,html_url:r.html_url}))})",
+            "status:r.status,conclusion:r.conclusion,html_url:r.html_url,"
+            "head_sha:r.head_sha,head_branch:r.head_branch,created_at:r.created_at}))})",
     "jobs": "({total_count:b.total_count,jobs:b.jobs.map(j=>({id:j.id,name:j.name,status:j.status,conclusion:j.conclusion,"
             "head_sha:j.head_sha,head_branch:j.head_branch,workflow_name:j.workflow_name}))})",
     "logs": "b",
@@ -60,10 +65,11 @@ def full_sha(value):
 
 
 class GitHubFlow:
-    def __init__(self, router, decode, error, apps=None, on_call=None):
+    def __init__(self, router, decode, error, apps=None, on_call=None, on_event=None):
         self.router, self.decode, self.error = router, decode, error
         self.apps, self.on_call = apps, on_call
         self.auth = {}
+        self.on_event = on_event
         self.discovery = None
 
     def fail(self, message, stage="execution", ambiguous=False):
@@ -105,6 +111,41 @@ class GitHubFlow:
         return "app" if kind in APP_TOOLS and self.apps and self.apps.available else None
 
     async def call(self, kind, params=None, body=None, query=None):
+        started=time.monotonic()
+        try:
+            result=await self._call(kind,params,body,query)
+        except Exception:
+            if self.on_event:self.on_event({"operation":kind,"route":ROUTES[kind],"transport":self.transport(kind),"outcome":"failed","elapsed_ms":round((time.monotonic()-started)*1000)})
+            raise
+        if self.on_event:self.on_event({"operation":kind,"route":ROUTES[kind],"transport":self.transport(kind),"outcome":"ok","elapsed_ms":round((time.monotonic()-started)*1000)})
+        return result
+
+    async def repositories(self):
+        data=await self.call("repos",query={"per_page":5,"sort":"updated"})
+        rows=data if isinstance(data,list) else data.get("repositories",[])
+        return [{"name":r["full_name"],"private":r.get("private",False)} for r in rows]
+
+    async def failed_runs(self,repo):
+        owner,name=repo.split("/")
+        # Ten runs in one response would be cut, so read small pages.
+        rows=await self._pages("runs",{"owner":owner,"repo":name},{"status":"failure"},"workflow_runs",limit=10)
+        return [{k:r.get(k) for k in ("id","name","head_sha","head_branch","conclusion","html_url","created_at")} for r in rows]
+
+    async def audit_dependencies(self,repo,ref):
+        owner,name=repo.split("/")
+        file=await self.call("file",{"owner":owner,"repo":name,"path":"requirements.txt"},query={"ref":ref})
+        if not isinstance(file,dict) or file.get("encoding")!="base64" or not file.get("sha"):
+            raise self.error("Dependency audit requires a complete base64 manifest and SHA")
+        text=base64.b64decode(file["content"]).decode("utf-8")
+        if len(text)>100_000:raise self.error("Manifest exceeds audit size limit")
+        pins=list(dict.fromkeys(re.findall(r"(?m)^([A-Za-z0-9_.-]+)==([A-Za-z0-9_.+-]+)\s*$",text)))
+        results=[]
+        for package,version in pins[:10]:
+            check=await self.advisories(package,version)
+            results.append({"package":package,"version":version,"advisory_ids":[a.get("id") for a in check["advisories"]]})
+        return {"repo":repo,"ref":ref,"manifest_sha":file["sha"],"results":results,"checked":len(results),"total_pinned":len(pins),"limit":10,"note":"Exact pins only, at most 10 unique versions. Unpinned requirements and transitive dependencies are not checked. OSV reports known advisories, not malware safety."}
+
+    async def _call(self, kind, params=None, body=None, query=None):
         via = self.transport(kind)
         if via is None:
             why = getattr(self.apps, "problem", None) or "No Produck app tool covers it."
@@ -171,8 +212,8 @@ class GitHubFlow:
             data = data.get("details")
         return data
 
-    async def _pages(self, kind, params, query, key):
-        """Every item of a list, in pages small enough to arrive whole."""
+    async def _pages(self, kind, params, query, key, limit=None):
+        """Every item of a list, or its first `limit` items, in pages small enough to arrive whole."""
         size, page, found = PAGE[kind], 1, []
         while True:
             try:
@@ -183,6 +224,8 @@ class GitHubFlow:
                 continue
             items, total = data.get(key) or [], data.get("total_count")
             found += items
+            if limit and len(found) >= limit:
+                return found[:limit]
             if len(found) >= total if total is not None else len(items) < size:
                 return found
             if not items or len(found) >= MAX_ITEMS:

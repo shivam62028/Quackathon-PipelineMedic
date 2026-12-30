@@ -4,6 +4,8 @@ import base64
 import hashlib
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -244,6 +246,41 @@ class EvidenceTests(unittest.TestCase):
         flow = scripted({"runs": [AppResultCut("cut"), {"total_count": 0, "workflow_runs": []}]})
         self.assertEqual(asyncio.run(flow.ci_result({**a_run(), "pull_request": {"commit": FIX}}))["state"], "pending")
         self.assertEqual(flow.seen[1][3]["per_page"], 1)
+
+
+class WorkspaceFeatureTests(unittest.TestCase):
+    """The pickers must also survive Produck's 50,000-character limit (about 14,000 per workflow run)."""
+    def test_failed_run_picker_reads_small_pages_up_to_its_limit(self):
+        pages = [{"total_count": 40, "workflow_runs": [{"id": 3 * p + i} for i in range(3)]} for p in range(4)]
+        flow = scripted({"runs": pages})
+        self.assertEqual([r["id"] for r in asyncio.run(flow.failed_runs("o/r"))], list(range(10)))
+        self.assertEqual({c[3]["status"] for c in flow.seen}, {"failure"})
+        self.assertLessEqual(max(c[3]["per_page"] for c in flow.seen), 3)
+
+    def test_hosted_projections_keep_the_fields_the_pickers_show(self):
+        flow = hosted({"status": 200, "body": [{"full_name": "o/r", "private": True}]}, {"status": 200, "body": {"workflow_runs": []}})
+        self.assertEqual(asyncio.run(flow.repositories()), [{"name": "o/r", "private": True}])
+        self.assertIn("full_name:", flow.router.call.call_args.args[1])
+        asyncio.run(flow.failed_runs("o/r"))
+        for field in ("head_branch:", "head_sha:", "created_at:"):
+            self.assertIn(field, flow.router.call.call_args.args[1])
+
+    def test_every_route_has_a_projection(self):
+        from github_flow import PROJECT
+        self.assertEqual(set(PROJECT), set(ROUTES))
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js to run the generated JavaScript")
+    def test_repository_projection_accepts_both_shapes_produck_returns(self):
+        from github_flow import PROJECT
+        repo = {"full_name": "o/r", "private": True, "owner": {}}
+        for body in ([repo], {"repositories": [repo]}):
+            script = f"const b={json.dumps(body)};console.log(JSON.stringify({PROJECT['repos']}))"
+            done = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=20)
+            self.assertEqual(done.stdout.strip(), '[{"full_name":"o/r","private":true}]', done.stderr[-300:])
+
+    def test_repository_listing_is_not_needed_for_a_repair(self):
+        from github_flow import REQUIRED
+        self.assertNotIn("repos", REQUIRED)
 
 
 class PublicationTests(unittest.TestCase):

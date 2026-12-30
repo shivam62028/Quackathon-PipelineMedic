@@ -13,3 +13,5 @@ main{width:calc(100% - 224px)}.page-content{width:100%}header>div:first-child{mi
 .statuses li{display:grid;grid-template-columns:1fr auto;gap:2px 12px;padding:9px 13px;border-top:1px solid var(--line)}.statuses li:first-child{border-top:0}
 .statuses b{font-size:12px;font-weight:600}.statuses small{grid-column:1/-1;font-size:11px;color:var(--muted);overflow-wrap:anywhere}
 .status-state{font-size:11px;font-weight:600;color:var(--muted)}.status-ok .status-state{color:#26735f}.status-failed .status-state{color:var(--red)}.status-unknown .status-state,.status-pending .status-state{color:#8a5c14}
+
+.live-catalog{display:grid;gap:10px;margin-top:15px;padding-top:15px;border-top:1px solid var(--line)}.live-catalog .secondary{margin:0!important}.live-catalog select{width:100%;min-width:0}.live-catalog p{margin:0}.integration-setup+.routepanel input{margin-top:15px}

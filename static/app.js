@@ -9,7 +9,7 @@ async function api(path,body){
  let r;try{r=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})}
  catch(e){$('connection').textContent='Backend unreachable';throw Error('Cannot reach the PipelineMedic backend. Start the server on port 8067, then reload http://127.0.0.1:8067.');}
  const raw=await r.text();let data;try{data=JSON.parse(raw)}catch{throw Error('Backend returned an unexpected response (HTTP '+r.status+'). Open the app through http://127.0.0.1:8067.');}
- if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:JSON.stringify(data.detail));return data;
+ if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:(data.detail?.message||JSON.stringify(data.detail)));return data;
 }
 
 function tab(name){
@@ -67,3 +67,27 @@ verify.onclick=async()=>{
 };
 setup.append(links,verify,receipts);$('routes').prepend(setup);
 const shortcut=el('button','Check Produck connection','secondary');shortcut.type='button';shortcut.onclick=()=>tab('routes');$('liveDetails').prepend(shortcut);
+
+// Live selections are fetched through Produck only when requested.
+const liveCatalog=el('div','','live-catalog');
+const repoLoad=el('button','Load GitHub repositories','secondary');repoLoad.type='button';
+const repoPick=document.createElement('select');repoPick.setAttribute('aria-label','Repositories available through Produck');repoPick.hidden=true;
+const runsLoad=el('button','Find failed workflow runs','secondary');runsLoad.type='button';
+const runPick=document.createElement('select');runPick.setAttribute('aria-label','Failed workflow run');runPick.hidden=true;
+const catalogStatus=el('p','Uses live Produck calls. Lists up to 5 repositories and 10 failed runs.','muted');
+repoLoad.onclick=async()=>{repoLoad.disabled=true;try{const r=await api('/api/produck/repositories');repoPick.replaceChildren(new Option('Choose a repository',''));for(const item of r.repositories)repoPick.add(new Option(item.name,item.name));repoPick.hidden=false;catalogStatus.textContent=r.repositories.length+' repositories received through Produck.';}catch(e){catalogStatus.textContent=e.message}finally{repoLoad.disabled=false}};
+repoPick.onchange=()=>{if(repoPick.value){$('repo').value=repoPick.value;runPick.hidden=true;}};
+runsLoad.onclick=async()=>{runsLoad.disabled=true;try{const r=await api('/api/produck/failed-runs?repo='+encodeURIComponent($('repo').value));runPick.replaceChildren(new Option('Choose a failed run',''));for(const item of r.runs)runPick.add(new Option((item.name||'Workflow')+' #'+item.id+' / '+item.head_branch,item.id));runPick.hidden=!r.runs.length;catalogStatus.textContent=r.runs.length?r.runs.length+' failed runs received through Produck.':'No failed runs found in this query.';}catch(e){catalogStatus.textContent=e.message}finally{runsLoad.disabled=false}};
+runPick.onchange=()=>{if(runPick.value)$('runid').value=runPick.value};
+liveCatalog.append(repoLoad,repoPick,runsLoad,runPick,catalogStatus);$('liveDetails').append(liveCatalog);
+
+const auditPanel=el('article','','panel routepanel');auditPanel.append(el('h2','Dependency advisory audit'),el('p','Read requirements.txt from GitHub through Produck and check up to 10 exact package versions with OSV.','muted'));
+const auditRepo=document.createElement('input');auditRepo.value='shivam62028/Quackathon-PipelineMedic';auditRepo.setAttribute('aria-label','Repository to audit');
+const auditButton=el('button','Audit pinned dependencies','primary');
+const auditOutput=el('div','An audit runs only when requested. No background polling.','notice');
+auditButton.onclick=async()=>{auditButton.disabled=true;auditOutput.textContent='Discovering routes and checking dependencies through Produck...';try{const r=await api('/api/produck/dependencies',{repo:auditRepo.value});auditOutput.replaceChildren(el('p',r.checked+' exact package versions checked from manifest '+r.manifest_sha.slice(0,10)));for(const item of r.results)auditOutput.append(el('p',item.package+' '+item.version+': '+(item.advisory_ids.length?item.advisory_ids.join(', '):'No known advisories returned')));auditOutput.append(el('p',r.note));}catch(e){auditOutput.textContent=e.message}finally{auditButton.disabled=false}};
+auditPanel.append(auditRepo,auditButton,auditOutput);setup.after(auditPanel);
+
+const evidencePanel=el('article','','panel routepanel');evidencePanel.append(el('h2','Produck execution evidence'));const evidenceBody=el('div','Select an investigation to see provider operations.','notice');evidencePanel.append(evidenceBody);$('overview').append(evidencePanel);
+const renderOriginal=render;
+render=function(run){renderOriginal(run);evidenceBody.replaceChildren();const calls=run.provider_calls||[];evidenceBody.append(el('p',run.mode==='demo'?'Simulation: no live API operations.':calls.length+' recorded provider operation attempts (including blocked routes). These are not billed-credit counts.'));for(const call of calls)evidenceBody.append(el('p',call.operation+' / '+(call.transport||'unavailable')+' / '+call.outcome+' / '+call.elapsed_ms+' ms'));const download=el('a','Download investigation evidence','secondary');download.href='/api/runs/'+encodeURIComponent(run.id)+'/evidence';download.download='pipelinemedic-'+run.id+'-evidence.json';evidenceBody.append(download)};

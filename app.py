@@ -346,7 +346,7 @@ async def run_repair(body:RunBody):
         elif not body.logs_code and not body.file_code:
             async with Produck() as router, ProduckAppTools() as apps:
                 set_status(run["statuses"],"auth","ok","Produck accepted the API key.")
-                flow=GitHubFlow(router,tool_data,RouterError,apps,route_trace(run))
+                flow=GitHubFlow(router,tool_data,RouterError,apps,route_trace(run),lambda event: run.setdefault("provider_calls",[]).append(event))
                 await flow.check_accounts()
                 await flow.discover()
                 set_status(run["statuses"],"discovery","ok",f"{len(flow.auth)} of {len(ROUTES)} routes found.")
@@ -428,7 +428,7 @@ async def approve_repair(ident:str,body:ActionBody):
     try:
         async with Produck() as router, ProduckAppTools() as apps:
             if run.get("github_evidence") and not body.code:
-                flow=GitHubFlow(router,tool_data,RouterError,apps,route_trace(run))
+                flow=GitHubFlow(router,tool_data,RouterError,apps,route_trace(run),lambda event: run.setdefault("provider_calls",[]).append(event))
                 await flow.check_accounts()
                 await flow.discover()
                 data=await flow.publish(run)
@@ -472,7 +472,7 @@ async def verify_repair(ident:str):
     if not (run.get("pull_request") or {}).get("commit"): raise HTTPException(409,"Run has no published repair commit.")
     try:
         async with Produck() as router, ProduckAppTools() as apps:
-            flow=GitHubFlow(router,tool_data,RouterError,apps)
+            flow=GitHubFlow(router,tool_data,RouterError,apps,on_event=lambda event: run.setdefault("provider_calls",[]).append(event))
             await flow.check_accounts()
             await flow.discover()
             published=next(s for s in run["statuses"] if s["stage"]=="publication")
@@ -557,6 +557,52 @@ async def produck_preflight(body:PreflightBody):
         record_failure(statuses,exc)
         note("Hosted MCP connection" if not report["checks"] else "Live check",False,exc)
     return report
+
+@app.get("/api/produck/repositories")
+async def produck_repositories():
+    try:
+        async with Produck() as router, ProduckAppTools() as apps:
+            flow=GitHubFlow(router,tool_data,RouterError,apps)
+            await flow.discover()
+            return {"simulated":False,"repositories":await flow.repositories(),"limit":5}
+    except Exception as exc:raise HTTPException(502,redact(exc))
+
+@app.get("/api/produck/failed-runs")
+async def produck_failed_runs(repo:str):
+    repo=normalize_repo(repo)
+    try:
+        async with Produck() as router, ProduckAppTools() as apps:
+            flow=GitHubFlow(router,tool_data,RouterError,apps)
+            await flow.discover()
+            return {"simulated":False,"repo":repo,"runs":await flow.failed_runs(repo),"limit":10}
+    except Exception as exc:raise HTTPException(502,redact(exc))
+
+class AuditBody(BaseModel):
+    repo:str=Field(max_length=200)
+    ref:str=Field(default="HEAD",min_length=1,max_length=200)
+
+@app.post("/api/produck/dependencies")
+async def produck_dependencies(body:AuditBody):
+    repo=normalize_repo(body.repo)
+    receipts=[]
+    try:
+        async with Produck() as router, ProduckAppTools() as apps:
+            flow=GitHubFlow(router,tool_data,RouterError,apps,on_event=receipts.append)
+            await flow.discover()
+            result=await flow.audit_dependencies(repo,body.ref)
+            return {"simulated":False,**result,"provider_calls":receipts}
+    except Exception as exc:raise HTTPException(502,{"message":redact(exc),"provider_calls":receipts})
+
+@app.get("/api/runs/{ident}/evidence")
+async def run_evidence(ident:str):
+    from fastapi.responses import JSONResponse
+    run=await get_run(ident)
+    # Deliberately omit raw logs, source files, account inventories and credentials.
+    evidence={k:run.get(k) for k in ("id","repo","run_id","mode","status","created","pull_request","ci","provider_calls")}
+    evidence["trace"]=run["trace"]
+    evidence["counts"]={"provider_operations":len(run.get("provider_calls",[])),"failed_operations":sum(e["outcome"]=="failed" for e in run.get("provider_calls",[]))}
+    evidence["note"]="Observed operation attempts, including locally blocked routes; not billed credits. Internal retries may make more requests. Demo traces are simulated. Raw logs and source files are excluded."
+    return JSONResponse(evidence,headers={"Content-Disposition":'attachment; filename="pipelinemedic-'+ident+'-evidence.json"'})
 
 app.mount("/",StaticFiles(directory=ROOT/"static",html=True),name="static")
 

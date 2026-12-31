@@ -80,7 +80,7 @@ class RoutingTests(unittest.TestCase):
         flow = flow_with({"commit": "ready"}, apps)
         commit={"sha":"a"*40,"commit":{"message":"test commit"}}
         flow.router.call.return_value={"status":200,"body":{"commits":[commit]}}
-        self.assertEqual(asyncio.run(flow.call("commit", {"ref": "x"})), commit)
+        self.assertEqual(asyncio.run(flow.call("commit", {"ref": "x"})), {"sha":"a"*40,"message":"test commit","parents":[]})
         apps.run.assert_not_awaited()
 
     def test_unbound_route_uses_app_tools_not_a_doomed_hosted_call(self):

@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import httpx
-from fastapi.testclient import TestClient
+from tests.support import TestClient
 
 import app as application
 from app import Produck, RouteNotConnected, RouterError

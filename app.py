@@ -4,10 +4,12 @@ import json
 import os
 import re
 import time
+import atexit
 import uuid
 import difflib
 from pathlib import Path
 from typing import Any
+from run_store import RunStore
 from github_flow import APP_TOOLS, REQUIRED, ROUTES, GitHubFlow
 from produck_apps import ProduckAppTools
 import httpx
@@ -18,8 +20,46 @@ from pydantic import BaseModel, Field
 ROOT = Path(__file__).resolve().parent
 MCP_URL = "https://agentic.tryproduck.com/mcp"
 app = FastAPI(title="PipelineMedic AI", version="0.1.0")
-runs: dict[str, dict] = {}
+store = RunStore(os.getenv("PIPELINEMEDIC_DB", str(ROOT / ".local" / "runs.sqlite3")))
+atexit.register(store.close)
+runs: dict[str, dict] = store.load()
 lock = asyncio.Lock()
+
+def checkpoint(run):
+    store.save(run)
+
+def review_evidence(run, logs):
+    """Excerpts are citations, not confidence scores or a claim that CI passed."""
+    diagnosis = run["diagnosis"]
+    patterns = {
+        "Missing Python dependency": r"ModuleNotFoundError: No module named",
+        "Incorrect build command": r"(?i)(unknown command|missing script).*build",
+        "Incorrect test entrypoint": r"(?i)pytest.*(not found|not recognized)",
+    }
+    pattern = patterns.get(diagnosis["category"])
+    evidence = []
+    if pattern:
+        for number, line in enumerate(str(logs).splitlines(), 1):
+            if re.search(pattern, line):
+                evidence.append({"line": number, "text": redact(line)[:700]})
+            if len(evidence) >= 3:
+                break
+    related = [
+        {"id": previous["id"], "repo": previous["repo"], "pr": previous.get("pull_request", {}).get("url")}
+        for previous in runs.values()
+        if previous["id"] != run["id"] and previous.get("mode") == "live"
+        and previous.get("ci", {}).get("state") == "passed"
+        and previous.get("diagnosis", {}).get("category") == diagnosis["category"]
+    ][-3:]
+    return {
+        "source": "simulated fixture" if run["mode"] == "demo" else "retrieved CI log",
+        "evidence": evidence,
+        "scope": {"file": run["file_path"], "files": 1 if diagnosis["eligible"] else 0, "tests_edited": False},
+        "validation": "Static rule and idempotence checks; CI success is established separately.",
+        "dependency": run.get("dependency_check"),
+        "related_verified_repairs": related,
+        "uncertainty": "Known advisory checks do not guarantee package safety. Unsupported failures are escalated.",
+    }
 
 class RouterError(Exception):
     """stage names the failing layer. ambiguous: the request was sent, but its outcome is not known."""
@@ -329,6 +369,7 @@ async def run_repair(body:RunBody):
          "file_path":body.file_path,"status":"investigating","trace":[],"diagnosis":None,"created":time.time()}
     if body.mode=="live": run["statuses"]=new_statuses()
     async with lock: runs[run["id"]]=run
+    checkpoint(run)
     ctx={"repo":body.repo,"run_id":body.run_id,"file_path":body.file_path}
     try:
         if body.mode=="demo":
@@ -383,6 +424,7 @@ async def run_repair(body:RunBody):
         if len(file)>100_000 or len(logs)>1_000_000: raise RouterError("Input exceeds inspection limits.")
         run["logs"]=redact(logs)[:20000]
         run["diagnosis"]=diagnose(logs,body.file_path,file)
+        run["review"]=review_evidence(run,logs)
         trace(run,"Diagnose failure","ok",run["diagnosis"]["category"])
         check=run.get("dependency_check")
         if check:
@@ -403,6 +445,7 @@ async def run_repair(body:RunBody):
     except Exception as exc:
         run["status"]="failed"; trace(run,"Run stopped","failed",str(exc))
         if "statuses" in run: record_failure(run["statuses"],exc)
+    checkpoint(run)
     return run
 
 @app.get("/api/runs")
@@ -420,6 +463,7 @@ async def approve_repair(ident:str,body:ActionBody):
     async with lock:
         if run["status"]!="awaiting approval" or not run["diagnosis"]["eligible"]: raise HTTPException(409,"Run is not awaiting repair.")
         run["status"]="publishing"
+        checkpoint(run)
     # The operator supplies and approves the actual discovered write route.
     # No automatic retries of external mutations.
     ctx={"repo":run["repo"],"run_id":run["run_id"],"file_path":run["file_path"],
@@ -436,6 +480,7 @@ async def approve_repair(ident:str,body:ActionBody):
                 trace(run,"Open repair PR","ok",str(data["url"]))
                 run["write_receipt"]=redact(data)[:5000]
                 await confirm_scope(run,flow)
+                checkpoint(run)
                 return run
             else:
                 if not body.code: raise RouterError("Custom investigation requires a reviewed publication snippet")
@@ -447,6 +492,7 @@ async def approve_repair(ident:str,body:ActionBody):
         trace(run,"Publication stopped","failed",str(exc))
         run["status"]="publication outcome unknown · inspect remote state" if unknown else "publication failed · inspect remote state"
         if "statuses" in run: set_status(run["statuses"],"publication","unknown" if unknown else "failed",str(exc))
+    checkpoint(run)
     return run
 
 async def confirm_scope(run,flow):
@@ -476,16 +522,20 @@ async def verify_repair(ident:str):
             await flow.check_accounts()
             await flow.discover()
             published=next(s for s in run["statuses"] if s["stage"]=="publication")
-            if published["state"]!="ok" and not await confirm_scope(run,flow): return run
+            if published["state"]!="ok" and not await confirm_scope(run,flow):
+                checkpoint(run)
+                return run
             run["ci"]=await flow.ci_result(run)
     except Exception as exc:
         set_status(run["statuses"],"ci","unknown",f"CI could not be read: {exc}")
+        checkpoint(run)
         raise HTTPException(502,redact(exc))
     state=run["ci"]["state"]
     set_status(run["statuses"],"ci",{"passed":"ok"}.get(state,state),f"{len(run['ci']['runs'])} workflow run(s) on repair commit {run['pull_request']['commit'][:7]}: {state}.")
     if state!="pending":
         trace(run,"Repair CI","ok" if state=="passed" else "failed",", ".join(f"{r['name']} ({r['event']}): {r['conclusion']}" for r in run["ci"]["runs"]))
     run["status"]={"passed":"repair submitted · CI passed · ready for review","failed":"repair submitted · CI failed","pending":"repair submitted · CI running"}[state]
+    checkpoint(run)
     return run
 
 class PreflightBody(BaseModel):
@@ -603,6 +653,14 @@ async def run_evidence(ident:str):
     evidence["counts"]={"provider_operations":len(run.get("provider_calls",[])),"failed_operations":sum(e["outcome"]=="failed" for e in run.get("provider_calls",[]))}
     evidence["note"]="Observed operation attempts, including locally blocked routes; not billed credits. Internal retries may make more requests. Demo traces are simulated. Raw logs and source files are excluded."
     return JSONResponse(evidence,headers={"Content-Disposition":'attachment; filename="pipelinemedic-'+ident+'-evidence.json"'})
+
+@app.get("/api/showcase")
+async def showcase():
+    return {"note":"Reference evidence from earlier repairs, not a fresh live run. Open the links to inspect current GitHub state.","repo":"shivam62028/Quackathon-PipelineMedic",
+        "failed_run":"https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/52857215150",
+        "repair_pr":"https://github.com/shivam62028/Quackathon-PipelineMedic/pull/3",
+        "passing_run":"https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/52863579839",
+        "scope":"Missing Python dependency; one requirements.txt change. Merge remains a human decision."}
 
 app.mount("/",StaticFiles(directory=ROOT/"static",html=True),name="static")
 

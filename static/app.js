@@ -43,7 +43,7 @@ $('scenario').onchange=()=>{$('path').value=$('scenario').value==='dependency'?'
 $('runForm').onsubmit=async e=>{e.preventDefault();const b=$('start');b.disabled=true;b.textContent='Investigating…';try{render(await api('/api/runs',{mode,scenario:$('scenario').value,simulate_recovery:$('simulateRecovery').checked,repo:$('repo').value,run_id:$('runid').value,file_path:$('path').value}));await refresh()}catch(err){toast(err.message)}finally{b.disabled=false;b.textContent='▶ Inspect failure'}};
 $('checkTools').onclick=async()=>{try{$('toolsOutput').textContent='Connecting…';let r=await api('/api/tools');$('toolsOutput').textContent=JSON.stringify(r,null,2);$('connection').textContent='Produck tools listed · GitHub access not checked'}catch(e){$('toolsOutput').textContent=e.message;toast(e.message)}};
 $('discover').onclick=async()=>{try{$('discoverOutput').textContent='Searching…';let r=await api('/api/discover',{code:$('searchCode').value});$('discoverOutput').textContent=r.result}catch(e){$('discoverOutput').textContent=e.message}};
-async function refresh(){try{const list=await api('/api/runs');$('total').textContent=list.length;$('proposals').textContent=list.filter(r=>r.diagnosis?.eligible).length;$('submitted').textContent=list.filter(r=>r.status.startsWith('repair submitted')).length;const h=$('historyList');h.replaceChildren();h.className=list.length?'':'empty';if(!list.length)h.textContent='No runs yet.';list.forEach(r=>{const b=el('button','','historybtn');let l=el('div',r.repo+' #'+r.run_id);l.append(el('small',' · '+r.mode+' · '+r.id));b.append(l,el('span',r.status));b.onclick=()=>{render(r);tab('overview')};h.append(b)})}catch(e){toast(e.message)}}
+async function refresh(){try{const list=await api('/api/runs');$('total').textContent=list.length;$('proposals').textContent=list.filter(r=>r.diagnosis?.eligible).length;$('submitted').textContent=list.filter(r=>r.status.startsWith('repair submitted')).length;const visible=list.filter(r=>!$('historyFilter')?.value||r.mode===$('historyFilter').value);const h=$('historyList');h.replaceChildren();h.className=visible.length?'':'empty';if(!visible.length)h.textContent='No investigations in this view.';visible.forEach(r=>{const b=el('button','','historybtn');let l=el('div',r.repo+' #'+r.run_id);l.append(el('small',' · '+r.mode+' · '+r.id));b.append(l,el('span',r.status));b.onclick=()=>{render(r);tab('overview')};h.append(b)})}catch(e){toast(e.message)}}
 $('refresh').onclick=refresh;api('/api/status').then(r=>{$('connection').textContent=r.key_configured?(r.key_matches_user_environment===false?'API key differs from your Windows setting · restart':'API key loaded · GitHub access not checked'):(r.restart_needed?'API key saved but not loaded · restart with Start-PipelineMedic.cmd':'Demo ready · API key missing')}).catch(e=>toast(e.message));refresh();
 
 
@@ -91,3 +91,34 @@ auditPanel.append(auditRepo,auditButton,auditOutput);setup.after(auditPanel);
 const evidencePanel=el('article','','panel routepanel');evidencePanel.append(el('h2','Produck execution evidence'));const evidenceBody=el('div','Select an investigation to see provider operations.','notice');evidencePanel.append(evidenceBody);$('overview').append(evidencePanel);
 const renderOriginal=render;
 render=function(run){renderOriginal(run);evidenceBody.replaceChildren();const calls=run.provider_calls||[];evidenceBody.append(el('p',run.mode==='demo'?'Simulation: no live API operations.':calls.length+' recorded provider operation attempts (including blocked routes). These are not billed-credit counts.'));for(const call of calls)evidenceBody.append(el('p',call.operation+' / '+(call.transport||'unavailable')+' / '+call.outcome+' / '+call.elapsed_ms+' ms'));const download=el('a','Download investigation evidence','secondary');download.href='/api/runs/'+encodeURIComponent(run.id)+'/evidence';download.download='pipelinemedic-'+run.id+'-evidence.json';evidenceBody.append(download)};
+
+// Persisted history and reference evidence never manufacture a successful run.
+const historyFilter=document.createElement('select');historyFilter.id='historyFilter';historyFilter.setAttribute('aria-label','Filter investigation history');
+for(const [label,value] of [['All investigations',''],['Live only','live'],['Simulations only','demo']])historyFilter.add(new Option(label,value));
+historyFilter.onchange=refresh;$('historyList').before(historyFilter);
+
+const reviewPanel=el('article','','panel review-evidence');
+reviewPanel.append(el('h2','Evidence for your review'));
+const reviewBody=el('div','Investigate a failure to see the supporting log lines and patch scope.','muted');
+reviewPanel.append(reviewBody);evidencePanel.before(reviewPanel);
+const renderWithOperations=render;
+render=function(run){
+ renderWithOperations(run);reviewBody.replaceChildren();
+ const review=run.review;
+ if(!review){reviewBody.append(el('p','This older investigation has no structured review summary. Inspect its original logs and diff.','muted'));return;}
+ const summary=el('div','','review-summary');
+ summary.append(el('span',run.mode==='demo'?'SIMULATED EVIDENCE':'LIVE LOG EVIDENCE','tag'),el('span',review.scope.files+' proposed file change(s)','tag'),el('span','Test source unchanged','tag'));
+ reviewBody.append(summary,el('h3','Why this fix?'),el('p',run.diagnosis?.reason||'No supported repair matched.'));
+ for(const cite of review.evidence){const block=el('div','','log-citation');block.append(el('small',review.source+' / line '+cite.line));const code=el('pre','','code');code.append(el('mark',cite.text));block.append(code);reviewBody.append(block);}
+ if(!review.evidence.length)reviewBody.append(el('p','No supported error signature was found. Escalate to a developer.','notice'));
+ reviewBody.append(el('p','Target: '+review.scope.file,'muted'));
+ const check=review.dependency;
+ if(check){const ids=(check.advisories||[]).map(a=>a.id||'Unidentified advisory');reviewBody.append(el('h3','Proposed dependency: '+check.package+' '+check.version),el('p',ids.length?'Blocked by known advisories: '+ids.join(', '):'OSV returned no known advisories for this exact version.','notice'));}
+ else reviewBody.append(el('p',run.mode==='demo'?'OSV is not called in simulation mode.':'No proposed dependency advisory result is available.','muted'));
+ reviewBody.append(el('h3','Verification boundary'),el('p',review.validation,'muted'),el('p',run.mode==='demo'?'CI: simulated; no real build ran.':'CI: '+(run.ci?.state||'not verified for the repair commit')+'.','notice'),el('p',review.uncertainty,'muted'));
+ if(review.related_verified_repairs.length){reviewBody.append(el('h3','Previously verified repairs of this type'),el('p','Historical context only. This patch still needs its own review and CI.','muted'));for(const prior of review.related_verified_repairs){const b=el('button',prior.repo+' / '+prior.id,'secondary');b.onclick=async()=>{try{render(await api('/api/runs/'+encodeURIComponent(prior.id)))}catch(e){toast(e.message)}};reviewBody.append(b);}}
+};
+
+const showcasePanel=el('article','','panel routepanel');showcasePanel.append(el('h2','Recorded live repair evidence'));
+const showcaseBody=el('div','Loading reference links...','muted');showcasePanel.append(showcaseBody);$('history').append(showcasePanel);
+api('/api/showcase').then(data=>{showcaseBody.replaceChildren(el('p',data.note),el('p',data.scope));const links=el('div','','showcase-links');for(const [label,key] of [['1. Failed build','failed_run'],['2. Repair PR #3','repair_pr'],['3. Repaired CI','passing_run']]){const link=el('a',label,'secondary');link.href=data[key];link.target='_blank';link.rel='noopener noreferrer';links.append(link);}showcaseBody.append(links);}).catch(()=>{showcaseBody.textContent='Restart the backend to load recorded reference links. The README also contains this evidence.';});

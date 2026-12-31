@@ -75,7 +75,7 @@ A live run never falls back to fixtures; it stops with an error. The main CI wor
 ## Limitations
 
 - Localhost console only. Production authentication and hosting hardening are not implemented.
-- Run history is in memory.
+- Run history is local SQLite storage, not a shared team database. Keep this localhost app private.
 - Repairs need the linked Produck plugin while the hosted routes stay unbound. With only an API key, a live run stops with an error that names the unbound route.
 - Produck cuts results at 50,000 characters. Lists are read in small pages, but a job log cannot be paged, so a longer one stops the run instead of being diagnosed from partial text.
 - Repairs cover a missing allowlisted Python package, `npm build`, and a bare `pytest` command.
@@ -135,10 +135,18 @@ Produck's dashboard also offers a custom service connection with a bearer token.
 
 Live mode can load up to 5 GitHub repositories and 10 failed runs on demand through Produck. Integrations includes an on-demand manifest audit: GitHub file retrieval plus OSV checks for at most 10 unique exact Python pins. Existing live repair stages continue through Produck (hosted router or explicitly configured Produck app bridge). No raw GitHub-token transport is added.
 
-Investigations record logical provider operations, transport, outcome and timing, with a downloadable evidence report. Counts are not billed credits and exclude internal retry attempts. Demo reports are explicitly simulated. Reports exclude raw source and logs. Run records remain in memory and are lost on restart.
+Investigations record logical provider operations, transport, outcome and timing, with a downloadable evidence report. Counts are not billed credits and exclude internal retry attempts. Demo reports are explicitly simulated. Reports exclude raw source and logs. Run records are checkpointed in `.local/runs.sqlite3`, excluded from Git. The latest 500 records are loaded after restart. Source patches and redacted log excerpts remain local, so treat the database as private project data. Interrupted investigations require a new investigation; interrupted publication is marked unknown and cannot be resubmitted automatically.
 
 Checked live on 2026-12-31, read-only: 5 repositories and both failed runs were listed, and the audit of `demo/failing-dependency` checked its one exact pin. Failed runs are read in small pages, because ten in one response exceed Produck's 50,000-character limit. The audit of `main` checks nothing, because its `requirements.txt` uses version ranges.
 
 These controls fail visibly if the relevant GitHub route remains connect_required. Adding features does not resolve hosted connection binding. No automatic polling or deliberate credit consumption is implemented.
 
 Commit identity lookup uses Produck list-commits with sha=<ref> and per_page=1, avoiding full commit patches. Truncated responses are still rejected; an exact failed-run SHA must match the returned identity. Changed-file verification continues through the separate compare route.
+
+## Judge walkthrough and review evidence
+
+Start with [JUDGE_GUIDE.md](JUDGE_GUIDE.md) for the no-key demo, reference PR/CI links and live setup. [DEMO_SCRIPT.md](DEMO_SCRIPT.md) is a recording outline, not a video.
+
+Each new investigation includes matching log lines with line numbers, the proposed file scope, dependency advisory results when available, and the distinction between static validation and actual repair-commit CI. Previous live repairs with passed CI can appear as historical context; they never auto-approve or auto-apply a new patch. No confidence percentage is invented.
+
+Run history supports live/simulation filters and survives server restarts. Use `PIPELINEMEDIC_DB` to choose another database path (or `:memory:` for a disposable session). Back up the SQLite database with the server stopped. The database is ignored by Git and is not included in downloaded evidence reports. Historical reference links on the History page come from the existing README evidence; opening that page does not run a new repair or revalidate GitHub.

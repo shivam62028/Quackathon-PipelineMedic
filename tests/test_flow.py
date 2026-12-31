@@ -3,7 +3,7 @@ import asyncio
 import json
 import httpx
 from app import Produck, RouterError, tool_data, app
-from fastapi.testclient import TestClient
+from tests.support import TestClient
 class FlowTests(unittest.TestCase):
     def test_real_router_envelope(self):
         from app import unwrap_router

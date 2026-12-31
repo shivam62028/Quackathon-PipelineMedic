@@ -2,7 +2,7 @@ import asyncio
 import base64
 import unittest
 from unittest.mock import AsyncMock
-from fastapi.testclient import TestClient
+from tests.support import TestClient
 from github_flow import GitHubFlow
 from app import app
 

@@ -39,3 +39,6 @@ input:focus,select:focus,textarea:focus{background:rgba(255,255,255,.98);border-
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.panel,.stats,.advanced,.topbar{background:#fdfdff}aside{background:#1b1e30}}
 @media(max-width:600px){body{background-attachment:scroll}.panel,.stats,.advanced{backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}.stats article:nth-child(-n+2){border-color:rgba(138,132,172,.15)}}
 @media(prefers-reduced-transparency:reduce){.panel,.stats,.advanced,.topbar,.pill,.secondary,.notice,.statuses,input,select,textarea{background:#fdfdff;backdrop-filter:none;-webkit-backdrop-filter:none}aside{background:#1b1e30;backdrop-filter:none;-webkit-backdrop-filter:none}}
+
+/* Review evidence keeps contrast over the existing reflective surfaces. */
+.review-evidence{margin-top:24px}.review-summary,.showcase-links{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0}.review-evidence h3{margin-top:24px}.review-evidence .code{white-space:pre-wrap;overflow-wrap:anywhere}.log-citation small{display:block;color:#67627b;margin:12px 0 6px}.log-citation mark{background:#f2e9b6;color:#40370c;padding:2px 4px;box-decoration-break:clone}.review-evidence .secondary{margin:4px}#historyFilter{max-width:260px;margin:0 0 18px}.showcase-links a{text-decoration:none}.review-evidence p{line-height:1.65}

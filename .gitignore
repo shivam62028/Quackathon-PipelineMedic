@@ -8,3 +8,7 @@ live-*.json
 repair-route-schemas.json
 .env.*
 !.env.example
+
+.local/
+*.sqlite3-wal
+*.sqlite3-shm

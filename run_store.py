@@ -48,6 +48,9 @@ class RunStore:
                     "time": "restart",
                 })
                 self.save(run)
+            if (run.get("sandbox") or {}).get("state") == "running":
+                run["sandbox"].update(state="interrupted", message="Server restarted during sandbox validation. No passing result is available.")
+                self.save(run)
             result[run["id"]] = run
         return result
 

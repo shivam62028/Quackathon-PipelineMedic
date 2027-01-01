@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import time
+from file_support import pinned_dependencies, validate_text
 
 ROUTES = {
     "account": "github:get:/user",
@@ -261,13 +262,21 @@ class GitHubFlow:
         logs = await self.call("logs", {**scope, "job_id": job["id"]})
         if isinstance(logs, dict): logs = logs.get("logs") or logs.get("content")
         if not isinstance(logs, str) or not logs.strip(): raise self.fail("Job logs were not returned as text", "evidence")
-        file = await self.call("file", {**scope, "path": path}, query={"ref": job["head_sha"]})
+        try:
+            file = await self.call("file", {**scope, "path": path}, query={"ref": job["head_sha"]})
+        except Exception as exc:
+            if re.search(r"\b404\b|not found",str(exc),re.I):
+                raise self.fail(f"{path} was not found at failed commit {job['head_sha'][:12]}. A file on main may not exist on the failed run's branch. Choose a path from that commit or a matching failed run.","evidence") from exc
+            raise
         if not isinstance(file, dict) or file.get("encoding") != "base64" or not isinstance(file.get("content"), str):
             raise self.fail("Expected a base64 GitHub file response", "evidence")
-        content = base64.b64decode(file["content"], validate=False).decode("utf-8")
+        try:
+            content = validate_text(base64.b64decode(file["content"], validate=False).decode("utf-8"))
+        except (UnicodeError,ValueError) as exc:
+            raise self.fail(str(exc) if not isinstance(exc,UnicodeError) else 'Selected file is not UTF-8 text.', 'evidence') from exc
         if not file.get("sha"): raise self.fail("Repository file SHA missing", "evidence")
         advisories = []
-        for package, version in re.findall(r"(?m)^([A-Za-z0-9_.-]+)==([A-Za-z0-9_.+-]+)\s*$", content)[:5]:
+        for package, version in pinned_dependencies(path,content)[:5]:
             advisories.append(await self.advisories(package, version))
         return {"logs": logs, "content": content, "sha": file["sha"], "discovery": discovery, "advisories": advisories,
                 "head_sha": job["head_sha"], "head_branch": job["head_branch"],

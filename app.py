@@ -10,6 +10,10 @@ import difflib
 from pathlib import Path
 from typing import Any
 from run_store import RunStore
+from runtime_identity import LOADED_BUILD
+from file_support import DEMOS, capabilities as file_capabilities, diagnose as diagnose_file, valid_path as supported_path
+from sandbox_runner import DockerSandbox, SandboxError, patch_digest, source_path
+from sandbox_snapshot import prepare as prepare_sandbox
 from github_flow import APP_TOOLS, REQUIRED, ROUTES, GitHubFlow
 from produck_apps import ProduckAppTools
 import httpx
@@ -24,6 +28,7 @@ store = RunStore(os.getenv("PIPELINEMEDIC_DB", str(ROOT / ".local" / "runs.sqlit
 atexit.register(store.close)
 runs: dict[str, dict] = store.load()
 lock = asyncio.Lock()
+sandbox_lock = asyncio.Lock()
 
 def checkpoint(run):
     store.save(run)
@@ -35,8 +40,10 @@ def review_evidence(run, logs):
         "Missing Python dependency": r"ModuleNotFoundError: No module named",
         "Incorrect build command": r"(?i)(unknown command|missing script).*build",
         "Incorrect test entrypoint": r"(?i)pytest.*(not found|not recognized)",
+        "JSON trailing comma":r"(?i)(JSON|Unexpected token|Expected property)",
+        "Python print syntax":r"(?i)(SyntaxError|Missing parentheses)",
     }
-    pattern = patterns.get(diagnosis["category"])
+    pattern = patterns.get(diagnosis["category"],r"(?i)(error|exception|traceback|failed)")
     evidence = []
     if pattern:
         for number, line in enumerate(str(logs).splitlines(), 1):
@@ -255,32 +262,7 @@ PACKAGES={"fastapi":("fastapi","0.170.8"),"uvicorn":("uvicorn","0.58.0"),"httpx"
           "requests":("requests","2.34.2"),"pytest":("pytest","9.2.0"),"pydantic":("pydantic","2.14.4"),
           "yaml":("PyYAML","6.0.5"),"dotenv":("python-dotenv","1.2.5")}
 def diagnose(logs,path,original):
-    log=str(logs)
-    replacement=original
-    reason=""
-    category=""
-    added=None
-    match=re.search(r"ModuleNotFoundError: No module named ['\"]([a-zA-Z0-9_]+)['\"]",log)
-    if match and path=="requirements.txt" and match[1] in PACKAGES:
-        package,version=PACKAGES[match[1]]
-        if not any(re.match(r"^"+re.escape(package)+r"(?:\s|[<>=!~;\[]|$)",line.strip(),re.I) for line in original.splitlines()):
-            replacement=(original.rstrip()+"\n" if original.strip() else "")+f"{package}=={version}\n"
-            added={"name":package,"version":version}
-            reason=f"The test imports {match[1]} but {package} is absent from requirements.txt."
-            category="Missing Python dependency"
-    elif re.search(r"(unknown command|missing script).*build",log,re.I) and path.startswith(".github/workflows/"):
-        replacement=re.sub(r"(?m)^(\s*(?:-\s*)?run:\s*)npm build\s*$",r"\1npm run build",original)
-        reason="The workflow invokes npm build rather than the package's build script."
-        category="Incorrect build command"
-    elif re.search(r"(pytest: command not found|pytest.*not recognized)",log,re.I) and path.startswith(".github/workflows/"):
-        replacement=re.sub(r"(?m)^(\s*(?:-\s*)?run:\s*)pytest(\s.*)?$",r"\1python -m pytest\2",original)
-        reason="The workflow invokes pytest directly. Use the installed Python environment's module entrypoint."
-        category="Incorrect test entrypoint"
-    if replacement==original:
-        return {"category":"Needs investigation","reason":"No supported safe repair matched the evidence. Escalate to a developer.","diff":"","patched":original,"eligible":False,"added":None}
-    diff="".join(difflib.unified_diff(original.splitlines(True),replacement.splitlines(True),
-          fromfile="a/"+path,tofile="b/"+path))
-    return {"category":category,"reason":reason,"diff":diff,"patched":replacement,"eligible":True,"added":added}
+    return diagnose_file(logs,path,original,PACKAGES)
 
 class SearchBody(BaseModel):
     code:str=Field(min_length=1,max_length=12000)
@@ -316,7 +298,11 @@ def normalize_repo(value):
     return value
 
 def valid_path(p):
-    return p=="requirements.txt" or bool(re.fullmatch(r"\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml",p))
+    return supported_path(p)
+
+@app.get("/api/file-support")
+async def file_support():
+    return file_capabilities()
 
 async def execute_step(run,router,label,template,ctx,retry=False):
     start=time.monotonic()
@@ -340,8 +326,8 @@ def extract(data,field):
 @app.get("/api/status")
 async def status():
     key,saved=os.getenv("PRODUCK_API_KEY","").strip(),user_env_key()
-    return {"key_configured":bool(key),"restart_needed":bool(saved and not key),
-        "key_matches_user_environment":key==saved if key and saved else None,"router":MCP_URL,"live_verified":False}
+    return {"build_id":LOADED_BUILD,"key_configured":bool(key),"restart_needed":bool(saved and not key),
+        "key_matches_user_environment":key==saved if key and saved else None,"router":MCP_URL,"live_verified":False,"sandbox_supported":True,"sandbox_required":os.getenv("PIPELINEMEDIC_REQUIRE_SANDBOX")=="1"}
 @app.get("/api/tools")
 async def list_tools():
     try:
@@ -359,13 +345,14 @@ async def discover(body:SearchBody):
 @app.post("/api/runs")
 async def run_repair(body:RunBody):
     if body.mode not in ("demo","live"): raise HTTPException(400,"Invalid mode")
-    if body.scenario not in ("dependency","npm","pytest"): raise HTTPException(400,"Unknown demo scenario")
+    if body.scenario not in DEMOS: raise HTTPException(400,"Unknown demo scenario")
     if body.mode=="demo":
-        body.file_path="requirements.txt" if body.scenario=="dependency" else ".github/workflows/ci.yml"
-    if not valid_path(body.file_path): raise HTTPException(400,"Only requirements.txt or a workflow YAML file is supported.")
+        body.file_path=DEMOS[body.scenario]["path"]
+    body.file_path=body.file_path.strip()
+    if not valid_path(body.file_path): raise HTTPException(400,"Use a supported relative source/config path, such as src/app.py, package.json, pyproject.toml or Dockerfile. Traversal, secret files and binaries are blocked.")
     body.repo=normalize_repo(body.repo)
     if body.mode=="live" and not body.run_id.isdecimal(): raise HTTPException(400,"CI run ID must be the number in /actions/runs/NUMBER.")
-    run={"id":uuid.uuid4().hex[:10],"repo":body.repo,"run_id":body.run_id,"mode":body.mode,
+    run={"id":uuid.uuid4().hex[:10],"build_id":LOADED_BUILD,"repo":body.repo,"run_id":body.run_id,"mode":body.mode,
          "file_path":body.file_path,"status":"investigating","trace":[],"diagnosis":None,"created":time.time()}
     if body.mode=="live": run["statuses"]=new_statuses()
     async with lock: runs[run["id"]]=run
@@ -374,12 +361,8 @@ async def run_repair(body:RunBody):
     try:
         if body.mode=="demo":
             trace(run,"Detect failing pipeline","ok","Simulated fixture; no external API called")
-            logs="ModuleNotFoundError: No module named 'fastapi'"
-            file="uvicorn==0.30.0\n"
-            if body.scenario=="npm":
-                logs="npm error Unknown command: build"; file="steps:\n  - run: npm build\n"
-            elif body.scenario=="pytest":
-                logs="pytest: command not found"; file="steps:\n  - run: pytest -q\n"
+            example=DEMOS[body.scenario]
+            logs,file=example["logs"],example["source"]
             if body.simulate_recovery:
                 trace(run,"Read CI evidence (attempt 1)","warning","SIMULATION: HTTP 503 from upstream; a read can be retried.")
                 trace(run,"Read CI evidence (attempt 2)","ok","SIMULATION: upstream recovered; fixture retrieved.")
@@ -401,9 +384,9 @@ async def run_repair(body:RunBody):
                 run["discovery_evidence"]=redact(evidence["discovery"])[:3000]
                 run["second_service_evidence"]=redact(evidence["advisories"])[:3000]
                 logs,file=evidence["logs"],evidence["content"]
-                set_status(run["statuses"],"execution","ok","GitHub and OSV returned real responses.")
+                set_status(run["statuses"],"execution","ok",f"GitHub source/log reads completed; {len(evidence['advisories'])+int(bool(added))} dependency advisory lookups performed.")
                 set_status(run["statuses"],"evidence","ok","Commit SHA, file SHA and contents, logs and advisories arrived whole.")
-                trace(run,"GitHub investigation + OSV","ok","Real provider responses received")
+                trace(run,"Live source investigation","ok","Real GitHub evidence received; advisory results are listed separately when applicable.")
         else:
             if not (body.search_code and body.logs_code and body.file_code and body.second_service_code and body.second_service_name): raise RouterError("Live mode requires discovery code, CI logs, repository file and a verified second-service read route.")
             trace(run,"Connect hosted MCP","running")
@@ -424,7 +407,6 @@ async def run_repair(body:RunBody):
         if len(file)>100_000 or len(logs)>1_000_000: raise RouterError("Input exceeds inspection limits.")
         run["logs"]=redact(logs)[:20000]
         run["diagnosis"]=diagnose(logs,body.file_path,file)
-        run["review"]=review_evidence(run,logs)
         trace(run,"Diagnose failure","ok",run["diagnosis"]["category"])
         check=run.get("dependency_check")
         if check:
@@ -437,7 +419,7 @@ async def run_repair(body:RunBody):
             trace(run,"Validate proposed patch","ok","Static/idempotence check only; CI verification still required.")
             if run["diagnosis"]["category"]=="Missing Python dependency":
                 trace(run,"Dependency safety policy","warning","Known-package allowlist matched. This is not a malware scan. Review package provenance, pinned version and advisories before publishing.")
-            trace(run,"Repair scope","ok","Only dependency manifest or workflow command. No test changes or automatic merge.")
+            trace(run,"Repair scope","ok","One selected source/config file. No test or lockfile edits, no automatic merge.")
             run["status"]="awaiting approval"
         else:
             trace(run,"Escalate","warning",run["diagnosis"]["reason"])
@@ -445,6 +427,7 @@ async def run_repair(body:RunBody):
     except Exception as exc:
         run["status"]="failed"; trace(run,"Run stopped","failed",str(exc))
         if "statuses" in run: record_failure(run["statuses"],exc)
+    if run.get("diagnosis"):run["review"]=review_evidence(run,logs)
     checkpoint(run)
     return run
 
@@ -455,6 +438,65 @@ async def get_run(ident:str):
     if ident not in runs: raise HTTPException(404,"Run not found")
     return runs[ident]
 
+class SandboxBody(BaseModel):
+    files: list[str] = Field(default_factory=lambda:["tests/test_url.py"], min_length=1, max_length=11)
+
+
+@app.get("/api/sandbox/status")
+async def sandbox_status():
+    return {**await DockerSandbox().status(), "required":os.getenv("PIPELINEMEDIC_REQUIRE_SANDBOX")=="1"}
+
+
+@app.post("/api/runs/{ident}/sandbox")
+async def validate_in_sandbox(ident:str, body:SandboxBody):
+    run = await get_run(ident)
+    if run["status"] != "awaiting approval" or not (run.get("diagnosis") or {}).get("eligible"):
+        raise HTTPException(409,"Sandbox validation requires a proposal awaiting approval.")
+    if run["file_path"] != "requirements.txt" or run["diagnosis"]["category"] != "Missing Python dependency":
+        raise HTTPException(400,"The Docker sandbox currently validates requirements.txt dependency repairs only. Other file types need separate runtime validation.")
+    try:
+        if len(set(body.files)) != len(body.files): raise SandboxError("Duplicate snapshot file paths.")
+        for path in body.files: source_path(path)
+    except SandboxError as exc: raise HTTPException(400,str(exc))
+    if sandbox_lock.locked(): raise HTTPException(409,"A sandbox validation is already running. Wait for it to finish.")
+    async with sandbox_lock:
+        run["sandbox"] = {"state":"running", "patch_digest":patch_digest(run), "selected_paths":body.files}
+        checkpoint(run)
+        source = None
+        try:
+            runtime = DockerSandbox()
+            available = await runtime.status()
+            if not available["ready"]:
+                result = {"state":"unavailable", "message":available["message"], "policy":available["policy"]}
+            else:
+                if run["mode"] == "demo":
+                    before, after, source = await prepare_sandbox(run, body.files)
+                else:
+                    async with Produck() as router, ProduckAppTools() as apps:
+                        flow = GitHubFlow(router,tool_data,RouterError,apps,route_trace(run),lambda event: run.setdefault("provider_calls",[]).append(event))
+                        await flow.check_accounts()
+                        await flow.discover()
+                        before, after, source = await prepare_sandbox(run, body.files, flow)
+                result = await runtime.validate(before, after)
+        except SandboxError as exc:
+            result = {"state":"blocked", "message":redact(exc)}
+        except Exception as exc:
+            result = {"state":"error", "message":redact(exc)}
+        except asyncio.CancelledError:
+            run["sandbox"].update(state="interrupted",message="Validation was interrupted; no passing result is available.")
+            checkpoint(run)
+            raise
+        for name in ("baseline", "patched"):
+            if result.get(name) and result[name].get("log"):
+                result[name]["log"] = redact(result[name]["log"])
+        run["sandbox"] = {**result, "patch_digest":patch_digest(run), "source":source,
+                          "checked_at":time.time(), "selected_paths":body.files, "full_ci_verified":False}
+        trace(run,"Isolated Python test comparison","ok" if result["state"]=="passed" else "warning",
+              result.get("message", result["state"]))
+        checkpoint(run)
+    return run
+
+
 @app.post("/api/runs/{ident}/repair")
 async def approve_repair(ident:str,body:ActionBody):
     run=await get_run(ident)
@@ -462,6 +504,17 @@ async def approve_repair(ident:str,body:ActionBody):
     if run["mode"]!="live": raise HTTPException(400,"Demo mode never writes externally.")
     async with lock:
         if run["status"]!="awaiting approval" or not run["diagnosis"]["eligible"]: raise HTTPException(409,"Run is not awaiting repair.")
+        if (run.get("sandbox") or {}).get("state") == "running":
+            raise HTTPException(409,"Sandbox validation is still running.")
+        checked = run.get("sandbox") or {}
+        if checked.get("state") not in (None,"not_run","unavailable","passed"):
+            raise HTTPException(409,"Sandbox validation has not passed. Resolve the result and validate again before publication.")
+        if checked.get("state") == "passed" and checked.get("patch_digest") != patch_digest(run):
+            raise HTTPException(409,"The sandbox result belongs to a different patch. Validate again.")
+        if os.getenv("PIPELINEMEDIC_REQUIRE_SANDBOX") == "1":
+            checked = run.get("sandbox") or {}
+            if checked.get("state") != "passed" or checked.get("patch_digest") != patch_digest(run):
+                raise HTTPException(409,"This backend requires a passing sandbox comparison for this exact patch before publication.")
         run["status"]="publishing"
         checkpoint(run)
     # The operator supplies and approves the actual discovered write route.
@@ -648,7 +701,7 @@ async def run_evidence(ident:str):
     from fastapi.responses import JSONResponse
     run=await get_run(ident)
     # Deliberately omit raw logs, source files, account inventories and credentials.
-    evidence={k:run.get(k) for k in ("id","repo","run_id","mode","status","created","pull_request","ci","provider_calls")}
+    evidence={k:run.get(k) for k in ("id","build_id","repo","run_id","mode","status","created","pull_request","ci","sandbox","provider_calls")}
     evidence["trace"]=run["trace"]
     evidence["counts"]={"provider_operations":len(run.get("provider_calls",[])),"failed_operations":sum(e["outcome"]=="failed" for e in run.get("provider_calls",[]))}
     evidence["note"]="Observed operation attempts, including locally blocked routes; not billed credits. Internal retries may make more requests. Demo traces are simulated. Raw logs and source files are excluded."

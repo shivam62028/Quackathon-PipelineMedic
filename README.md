@@ -12,17 +12,19 @@ python -m venv .venv
 .venv\Scripts\python -m uvicorn app:app --host 127.0.0.1 --port 8067
 ```
 
-Open http://127.0.0.1:8067. Demo mode needs no API key. Choose a missing Python dependency, incorrect npm build command, or incorrect pytest entrypoint. The optional HTTP 503 and recovery trace is explicitly simulated.
+Open http://127.0.0.1:8067. Demo mode needs no API key. Its eleven scenarios cover Python manifests/source, workflow commands, JSON, Dockerfiles, Makefiles, shell scripts and an inspection-only TypeScript failure. The optional HTTP 503 and recovery trace is explicitly simulated.
 
 ## Live Produck setup
 
 1. Set PRODUCK_API_KEY in the backend environment. Never commit credentials.
 2. Connect GitHub in [Produck Connections](https://agentic.tryproduck.com/dashboard/connections).
 3. Install the Produck plugin and link this computer. The backend finds the `produck` command on PATH or in `~/.produck/bin`. Produck's local service must be running: `Start-PipelineMedic.cmd` starts it in a minimized window if needed, or run `produck daemon` in a separate terminal and leave that open.
-4. Choose **Live repository**, then enter a repository, a failed run ID and `requirements.txt` or a workflow file. No route code is needed.
-5. Review the diff, approve it, then use **Check repair CI** after the PR opens.
+4. Choose **My GitHub repository**, then enter a repository, a failed run ID and a supported relative source/config path. No route code is needed.
+5. Review the diff, approve it, then use **Check the repaired build** after the PR opens.
 
-**Check live Produck integration** on the Integrations page runs real read checks and shows which transport serves each one. `python live_check.py [owner/repo]` does the same from a terminal.
+**Check live Produck integration** under Connect services runs real read checks and shows which transport serves each one. `python live_check.py [owner/repo]` does the same from a terminal.
+
+After editing code, restart the server and run `python readiness_check.py`. This read-only check compares the running backend's startup fingerprint with the files on disk, verifies the multi-format catalog and checks Docker availability. An older server cannot silently appear current. Add `--live` for real Produck read checks, which use credits. Setup checks do not prove a repair PR or passing CI; those require the separate end-to-end workflow below.
 
 Each layer has its own status: backend, Produck authentication, route discovery, GitHub route authorization, provider execution, complete evidence, repair publication and repair CI. A working layer never marks the next one as working. Listing the MCP tools proves only that the key was accepted.
 
@@ -78,7 +80,7 @@ A live run never falls back to fixtures; it stops with an error. The main CI wor
 - Run history is local SQLite storage, not a shared team database. Keep this localhost app private.
 - Repairs need the linked Produck plugin while the hosted routes stay unbound. With only an API key, a live run stops with an error that names the unbound route.
 - Produck cuts results at 50,000 characters. Lists are read in small pages, but a job log cannot be paged, so a longer one stops the run instead of being diagnosed from partial text.
-- Repairs cover a missing allowlisted Python package, `npm build`, and a bare `pytest` command.
+- Automatic repairs are evidence-triggered and format-specific. General runtime/logic fixes still need developer review. See the file-support table below.
 - No submission video has been produced.
 
 ## Hackathon alignment
@@ -149,4 +151,38 @@ Start with [JUDGE_GUIDE.md](JUDGE_GUIDE.md) for the no-key demo, reference PR/CI
 
 Each new investigation includes matching log lines with line numbers, the proposed file scope, dependency advisory results when available, and the distinction between static validation and actual repair-commit CI. Previous live repairs with passed CI can appear as historical context; they never auto-approve or auto-apply a new patch. No confidence percentage is invented.
 
-Run history supports live/simulation filters and survives server restarts. Use `PIPELINEMEDIC_DB` to choose another database path (or `:memory:` for a disposable session). Back up the SQLite database with the server stopped. The database is ignored by Git and is not included in downloaded evidence reports. Historical reference links on the History page come from the existing README evidence; opening that page does not run a new repair or revalidate GitHub.
+Run history supports live/simulation filters and survives server restarts. Use `PIPELINEMEDIC_DB` to choose another database path (or `:memory:` for a disposable session). Back up the SQLite database with the server stopped. The database is ignored by Git and is not included in downloaded evidence reports. Historical reference links under History & real results come from the existing README evidence; opening that page does not run a new repair or revalidate GitHub.
+
+
+## Optional Docker sandbox
+
+Python dependency proposals can now be checked against selected unittest files in two network-disabled, non-root Docker containers before publication. The app fetches immutable source files through Produck and compares original versus patched requirements with identical tests. Offline wheels are required. The result is separate from full GitHub CI; unavailable/mocked checks never count as passed container execution. See [SANDBOX.md](SANDBOX.md) for setup, resource restrictions, strict publication policy and limitations.
+
+Docker is not installed on the development machine. Actual runtime smoke checks and a live before/after comparison remain pending there; a separate GitHub Actions job will exercise Docker when these changes are pushed. This sandbox is container isolation, not a VM boundary or a public hostile-code service.
+
+
+## Multiple file types: inspection versus repair
+
+PipelineMedic accepts one relative text source/config path per investigation. The file is fetched through Produck at the **failed run's immutable commit**, not automatically from main. `run_store.py` on main cannot be inspected against a demo commit where that file does not exist. Missing-path errors explain this distinction; the app never substitutes a different revision silently.
+
+| File family | Inspection | Automatic proposal rules |
+| --- | --- | --- |
+| Python `.py`, `.pyw` | AST parsing without execution, backend Python version shown | Literal Python 2 print syntax named by a Python 3 CI error |
+| JS/TS/JSX/TSX and other text source | Source read plus CI-log context; no local compiler/type checker | Developer review for general code changes |
+| Strict JSON, including package.json | Strict parsing; duplicate keys/non-standard constants rejected | Trailing commas when the CI parse error names the file; string values preserved |
+| JSONC/tsconfig/jsconfig | CI-log inspection; strict-JSON errors are not invented | Developer review |
+| requirements*.txt/.in and requirements/ files | Text/dependency inspection | Missing allowlisted Python dependency, exact pin checked with OSV in live mode; include/option-based layouts require review |
+| pyproject.toml | TOML parsing | Add an absent allowlisted dependency to a standard static `[project].dependencies` list; dynamic/Poetry/complex layouts require review |
+| setup.cfg | INI parsing without interpolation | Add an absent allowlisted package to `[options].install_requires` |
+| GitHub workflow YAML, Dockerfile, Makefile, simple shell | Source and CI-log inspection; no build/shell execution | Targeted npm build / pytest entrypoint correction; complex constructs are skipped |
+| Other YAML, INI/TOML, XML/HTML/CSS, documentation and text source | Available static parser where applicable, otherwise CI-log context | Developer review when no bounded rule matches |
+
+Tests, generated files and lockfiles are inspection-only. Path traversal, absolute paths, common secret files, binaries and oversized/partial input are rejected. A parser result proves only syntax under that parser, not working behavior or a passed build. Source is never imported/executed for inspection.
+
+The demo selector offers format-specific examples, including a TypeScript inspection-only failure. `/api/file-support` advertises the actual backend capabilities and demo catalog. Restart the backend and refresh the page after updating; an older running backend shows an upgrade notice.
+
+The existing Docker sandbox remains limited to requirements.txt dependency repairs with selected unittest snapshots. Broader source inspection does not expand sandbox execution automatically. Strict sandbox policy blocks repair types without a matching runtime adapter. Actual repair-commit CI remains necessary for every published repair.
+
+New format rules are locally tested with fixtures. The recorded live PR/CI evidence above still covers only the original requirements.txt dependency repair; it is not live verification of these new rules.
+
+Text inspection also accepts other extensions and extensionless files (for example Vue, Svelte, Terraform, Gemfile and custom configuration). Files must be UTF-8 text, at most 100 KB. Known binary/credential paths and control-byte content are blocked. Unknown formats get CI-log context without an invented parser or automatic patch. Restart the backend and hard-refresh the page after updating.

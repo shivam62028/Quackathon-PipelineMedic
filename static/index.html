@@ -3,82 +3,120 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#171b2b">
+  <meta name="theme-color" content="#f6f7fa">
   <title>PipelineMedic — Understand and repair failed GitHub builds</title>
-  <link rel="stylesheet" href="/style.css?v=9-files">
+  <link rel="stylesheet" href="/style.css?v=14-workspace">
 </head>
 <body>
 <a class="skip-link" href="#overview">Skip to the repair workspace</a>
-<aside>
-  <a class="brand" href="/" aria-label="PipelineMedic home"><span class="logo">+</span><span>PipelineMedic<span class="brand-ai">AI</span></span></a>
-  <div class="workspace"><span class="workspace-avatar">P</span><div>GitHub build repair<small>Human-reviewed changes</small></div></div>
-  <nav class="nav" aria-label="Main navigation">
-    <button class="navitem active" data-tab="overview" aria-current="page"><span class="nav-symbol" aria-hidden="true">1</span>Start here</button>
-    <button class="navitem" data-tab="routes"><span class="nav-symbol" aria-hidden="true">+</span>Connect services</button>
-    <button class="navitem" data-tab="history"><span class="nav-symbol" aria-hidden="true">↗</span>History &amp; real results</button>
-  </nav>
-  <div class="sidebottom"><div class="safe-icon" aria-hidden="true">✓</div><strong>You approve every repair.</strong><p>PipelineMedic prepares a proposed change. You review it before it opens a pull request. It never merges automatically.</p><div class="environment"><span class="dot"></span>Runs on this computer</div></div>
-</aside>
-<main>
-  <div class="topbar"><span>PipelineMedic <span class="slash">/</span><strong id="breadcrumb">Start here</strong></span><a href="https://agentic.tryproduck.com/dashboard" target="_blank" rel="noopener noreferrer">Produck dashboard ↗</a></div>
-  <div class="page-content">
-    <header><div><div class="eyebrow">A REPAIR ASSISTANT FOR GITHUB ACTIONS</div><h1 id="pageTitle">Understand a failed build.<br>Review a focused fix.</h1><p id="pageDescription">PipelineMedic reads build errors, proposes a small code change, and prepares a pull request for your approval.</p></div><div class="pill" id="connection" role="status">Checking the local app…</div></header>
-
-    <section id="overview" class="tab" aria-label="Repair workspace">
-      <article class="panel welcome" id="welcome">
-        <div class="welcome-copy"><span class="welcome-kicker">NEW HERE? START WITH A SAMPLE</span><h2>See how a missing package breaks a build.</h2><p>Try a ready-made failure, see the cause, then inspect the suggested fix. No account or API key needed.</p><div class="welcome-actions"><button class="primary" id="tryDemo">Try the guided demo <span aria-hidden="true">→</span></button><button class="secondary" id="useLive">Use my GitHub repository</button></div><button class="text-link" id="viewRealEvidence">Or inspect a recorded repair PR and its CI results ↗</button></div>
-        <div class="welcome-example" aria-label="Example of a proposed repair"><div class="example-label"><span class="example-dot"></span>EXAMPLE · SIMULATED</div><p class="example-error">ModuleNotFoundError</p><p>A test needs a Python package that is missing from the dependency list.</p><div class="example-fix">Proposed fix <span aria-hidden="true">→</span> Add the missing package</div><small>A proposal still needs review. It is not a passed build.</small></div>
-      </article>
-      <p class="plain-explainer"><strong>What is a build?</strong> GitHub runs automated checks when code changes. If a supported check fails, PipelineMedic helps you investigate and prepare a repair.</p>
-      <ol class="journey" aria-label="Repair steps">
-        <li data-step="1" aria-current="step"><span>1</span><div><strong>Choose a failure</strong><small>Sample or your repository</small></div></li>
-        <li data-step="2"><span>2</span><div><strong>Understand the cause</strong><small>Read the error and explanation</small></div></li>
-        <li data-step="3"><span>3</span><div><strong>Review the change</strong><small>Inspect the proposed patch</small></div></li>
-        <li data-step="4"><span>4</span><div><strong>Approve &amp; verify</strong><small>Open a PR, then check its build</small></div></li>
-      </ol>
-
-      <div class="columns" id="investigationWorkspace">
-        <article class="panel investigation">
-          <div class="paneltop"><div><h2>1. Choose a failed build</h2><p>Use a sample first, or inspect your own repository.</p></div></div>
-          <form id="runForm">
-            <div class="modes" role="group" aria-label="Investigation mode"><button type="button" class="mode selected" data-mode="demo" aria-pressed="true">Guided demo</button><button type="button" class="mode" data-mode="live" aria-pressed="false">My GitHub repository</button></div>
-            <div class="notice mode-notice" id="modeNotice">Sample data only. No external services are called and no code is changed.</div>
-            <div id="demoOptions">
-              <label for="scenario">Choose a sample problem</label><select id="scenario" aria-describedby="scenarioHelp"><option value="dependency">A Python package is missing</option><option value="npm">The build command is incorrect</option><option value="pytest">The test command cannot be found</option></select>
-              <p id="scenarioHelp" class="field-help">The tests import a package that is absent from requirements.txt. See how PipelineMedic proposes adding it.</p>
-              <details class="demo-options"><summary>Optional: show an example service failure</summary><div class="check"><input type="checkbox" id="simulateRecovery" checked><label for="simulateRecovery">Include a simulated temporary error and recovery in the activity log</label></div></details>
+<svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg"><defs>
+<symbol id="i-pulse" viewBox="0 0 24 24"><path  d="M1 12h6l3-9 4 18 3-9h6"/></symbol>
+<symbol id="i-grid" viewBox="0 0 24 24"><path  d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></symbol>
+<symbol id="i-history" viewBox="0 0 24 24"><path  d="M3 5v5h5M3 10a9 9 0 1 1 2 8M12 7v5l3 2"/></symbol>
+<symbol id="i-plug" viewBox="0 0 24 24"><path  d="M13 4l7 7m-5-5 4-4m-1 7 4-4M4 13l7 7m-5-5-3 3a3 3 0 0 0 4 4l3-3M8 10l6 6m-4-4 3-3m-1 5 3-3"/></symbol>
+<symbol id="i-terminal" viewBox="0 0 24 24"><path  d="M4 5l7 7-7 7m9-1h7"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><path  d="M6 4l13 8-13 8z"/></symbol>
+<symbol id="i-branch" viewBox="0 0 24 24"><path  d="M6 3a3 3 0 1 0 .1 0M6 15a3 3 0 1 0 .1 0M18 3a3 3 0 1 0 .1 0M6 9v6m12-6c0 6-12 2-12 6"/></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24"><path  d="M12 2l8 3v6c0 6-8 11-8 11S4 17 4 11V5zM8.5 11l2.5 2.5 4.5-5"/></symbol>
+<symbol id="i-arrow" viewBox="0 0 24 24"><path  d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+<symbol id="i-out" viewBox="0 0 24 24"><path  d="M6 18 18 6M7 6h11v11"/></symbol>
+<symbol id="i-build" viewBox="0 0 24 24"><path  d="M3 4h18v16H3zM3 9h18M7 14h4m-4 3h8"/></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24"><path  d="M9 9h12v12H9zM15 5V3H3v12h2"/></symbol>
+<symbol id="i-git" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 1A11 11 0 0 0 8.52 22.44c.55.1.75-.24.75-.53v-2.05c-3.06.66-3.71-1.3-3.71-1.3-.5-1.27-1.22-1.61-1.22-1.61-1-.68.08-.67.08-.67 1.1.08 1.69 1.14 1.69 1.14.98 1.68 2.57 1.2 3.2.92.1-.71.38-1.2.7-1.48-2.44-.28-5-1.22-5-5.44 0-1.2.42-2.18 1.13-2.95-.11-.28-.49-1.4.11-2.91 0 0 .93-.3 3.03 1.12a10.5 10.5 0 0 1 5.5 0c2.1-1.42 3.02-1.12 3.02-1.12.6 1.51.22 2.63.11 2.91a4.27 4.27 0 0 1 1.13 2.95c0 4.23-2.57 5.16-5.02 5.43.4.34.75 1.01.75 2.05v3.01c0 .3.2.64.76.53A11 11 0 0 0 12 1Z"/></symbol>
+<symbol id="i-diagram" viewBox="0 0 24 24"><rect x="2" y="3" width="7" height="7" rx="1.5"/><rect x="15" y="14" width="7" height="7" rx="1.5"/><path d="M5.5 10v4a3.5 3.5 0 0 0 3.5 3.5h6"/></symbol>
+<symbol id="i-flask" viewBox="0 0 24 24"><path d="M9 3h6M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M8 14h8"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+<symbol id="i-pr" viewBox="0 0 24 24"><circle cx="5" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M5 8v8m14 0V9q0-4-4-4h-4m3-3-3 3 3 3"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+</defs></svg>
+<div class="mast">
+  <div class="wrap bar">
+    <a class="brand" href="/" aria-label="PipelineMedic AI home"><svg class="logo" aria-hidden="true" viewBox="0 0 32 32"><path fill="currentColor" d="M10 2h12v8h8v12h-8v8H10v-8H2V10h8z"/><path d="M1 16h10l3-6 4 12 3-6h10" stroke="white" stroke-width="2.4" fill="none" stroke-linejoin="round"/></svg>PipelineMedic</a>
+    <nav class="nav" aria-label="Main navigation">
+      <button class="navitem active" data-tab="overview" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-diagram"/></svg>Workspace</button>
+      <button class="navitem" data-tab="history"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>Run history</button>
+      <button class="navitem" data-tab="routes"><svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>Integrations</button>
+    </nav>
+    <div class="utilities"><span id="connection" role="status">Connecting</span>
+      <a href="https://github.com/shivam62028/Quackathon-PipelineMedic" target="_blank" rel="noopener noreferrer" title="View source on GitHub" aria-label="View source on GitHub"><svg class="icon" aria-hidden="true"><use href="#i-git"/></svg></a>
+    </div>
+  </div>
+</div>
+<main class="wrap">
+  <header id="sectionIntro" hidden><div class="eyebrow" id="breadcrumb"></div><h1 id="pageTitle"></h1><p id="pageDescription"></p></header>
+  <section id="overview" class="tab" aria-label="Repair workspace">
+    <div class="workspace-title">
+      <div><h1>CI repair workspace</h1>
+        <p>Diagnose a failed GitHub Actions run and review the fix.</p>
+      </div>
+      <div class="modes" role="group" aria-label="Build source">
+        <button type="button" class="mode selected" data-mode="demo" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-flask"/></svg>Sample build</button>
+        <button type="button" class="mode" data-mode="live" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-git"/></svg>My repository</button>
+      </div>
+    </div>
+    <div id="investigationWorkspace">
+      <form class="panel" id="runForm">
+        <div id="demoOptions">
+          <div class="run-heading">
+            <div class="run-context"><svg class="icon" aria-hidden="true"><use href="#i-git"/></svg><strong id="sampleRepo">demo/python-api</strong><span class="run-number">#1482</span><span class="failure-label">Failed</span></div>
+            <label class="sr-only" for="scenario">Failure scenario</label>
+            <select id="scenario" aria-describedby="scenarioHelp"><option value="dependency">Missing Python package</option><option value="npm">Incorrect build command</option><option value="pytest">Missing pytest command</option></select>
+          </div>
+          <p id="scenarioHelp" class="sr-only">Choose a simulated GitHub Actions failure.</p>
+          <div class="pipeline" role="group" aria-label="Simulated pipeline. Select a job to read its output.">
+            <div class="graph" id="graph">
+              <svg class="wires" aria-hidden="true" viewBox="0 0 1000 100" preserveAspectRatio="none">
+                <path d="M110 50H370 M370 50 H481 Q495 50 495 36V24 Q495 10 509 10H630 M370 50 H481 Q495 50 495 64V76 Q495 90 509 90H630"/>
+                <path class="unrun" d="M630 10H751 Q765 10 765 24V36 Q765 50 779 50H890 M630 90H751 Q765 90 765 76V64 Q765 50 779 50"/>
+              </svg>
             </div>
-            <div id="liveInputs" hidden>
-              <label for="repo">GitHub repository</label><input id="repo" value="demo/python-api" placeholder="owner/repository or GitHub URL" required disabled autocomplete="off" spellcheck="false" aria-describedby="repoHelp"><p id="repoHelp" class="field-help">A repository you can access through your connected Produck account.</p>
-              <div class="formrow"><div><label for="runid">Failed GitHub Actions run ID</label><input id="runid" value="1482" placeholder="Number from /actions/runs/…" required disabled inputmode="numeric" aria-describedby="runHelp"></div><div><label for="path">File to inspect</label><input id="path" value="requirements.txt" required disabled spellcheck="false" list="filePathExamples" aria-describedby="pathHelp"></div></div>
-              <p id="runHelp" class="field-help">The selected file must exist at the failed run’s commit. Open a failed run in GitHub → Actions. The final number in its URL is the run ID. You can also load failed runs below.</p><p id="pathHelp" class="field-help">Inspect any source or configuration text file: enter its relative path, such as src/App.vue, infra/main.tf or run_store.py. UTF-8 text, up to 100 KB; one file per investigation. Automatic fixes depend on the error and format.</p><p id="fileSupportStatus" class="field-help" role="status">Checking backend file support…</p><datalist id="filePathExamples"><option value="requirements.txt"><option value="pyproject.toml"><option value="setup.cfg"><option value="package.json"><option value="run_store.py"><option value="src/app.ts"><option value="Dockerfile"><option value="Makefile"><option value="scripts/test.sh"><option value=".github/workflows/test.yml"></datalist><details class="file-support"><summary>Which files can it inspect or repair?</summary><ul><li><strong>Python .py:</strong> static syntax inspection; targeted literal print-syntax repair.</li><li><strong>JavaScript/TypeScript and other source:</strong> read source and CI evidence; complex code changes need developer review.</li><li><strong>JSON:</strong> strict parsing and evidence-linked trailing-comma repair.</li><li><strong>Python manifests:</strong> missing allowlisted packages in requirements*.txt/.in, requirements/ files, standard pyproject.toml dependencies and setup.cfg.</li><li><strong>GitHub workflow YAML, Dockerfile, Makefile and simple shell scripts:</strong> targeted npm/pytest command repairs.</li><li>Other text/config files receive CI-log inspection. Tests and generated lockfiles are never automatically changed. Binary and common secret-file paths are blocked.</li></ul><p class="field-help">The suggested paths are examples, not a list of files found in your repository. Each repair still targets one selected file.</p></details>
+          </div>
+          <div id="stageLog" aria-live="polite">
+            <div class="log-head">
+              <h2><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg><span id="logTitle">Test output</span></h2>
+              <button type="button" id="copyLog"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy log</span></button>
             </div>
-            <div id="liveDetails" hidden><p class="muted">First connect GitHub in Produck. Live mode reads build logs and files through Produck, and checks proposed Python packages with OSV, a known-vulnerability database.</p></div>
+            <div class="console-lines" id="logLines"></div>
+          </div>
+        </div>
+        <div id="liveInputs" hidden>
+              <label for="repo">GitHub repository</label><input id="repo" value="demo/python-api" placeholder="owner/repository or GitHub URL" required disabled autocomplete="off" spellcheck="false" aria-describedby="repoHelp"><p id="repoHelp" class="field-help">Enter a GitHub URL or choose a connected repository.</p>
+              <div class="formrow"><div><label for="runid">Failed GitHub Actions run ID</label><input id="runid" value="1482" placeholder="e.g. 52857215150" required disabled inputmode="numeric" aria-describedby="runHelp"></div><div><label for="path">File to inspect</label><input id="path" value="requirements.txt" required disabled spellcheck="false" list="filePathExamples" aria-describedby="pathHelp"></div></div>
+              <p id="runHelp" class="field-help">Use the number after /actions/runs/ in the failed run's URL.</p>
+              <p id="pathHelp" class="field-help">Enter a path at the failed commit, such as src/App.vue or run_store.py.</p>
+              <p id="fileSupportStatus" class="field-help" role="status">Checking backend file support…</p><datalist id="filePathExamples"><option value="requirements.txt"><option value="pyproject.toml"><option value="setup.cfg"><option value="package.json"><option value="run_store.py"><option value="src/app.ts"><option value="Dockerfile"><option value="Makefile"><option value="scripts/test.sh"><option value=".github/workflows/test.yml"></datalist><details class="file-support"><summary>Which files can it inspect or repair?</summary><ul><li><strong>Python .py:</strong> static syntax inspection; targeted literal print-syntax repair.</li><li><strong>JavaScript/TypeScript and other source:</strong> read source and CI evidence; complex code changes need developer review.</li><li><strong>JSON:</strong> strict parsing and evidence-linked trailing-comma repair.</li><li><strong>Python manifests:</strong> missing allowlisted packages in requirements*.txt/.in, requirements/ files, standard pyproject.toml dependencies and setup.cfg.</li><li><strong>GitHub workflow YAML, Dockerfile, Makefile and simple shell scripts:</strong> targeted npm/pytest command repairs.</li><li>Other text/config files receive CI-log inspection. Tests and generated lockfiles are never automatically changed. Binary and common secret-file paths are blocked.</li></ul><p class="field-help">The suggested paths are examples, not a list of files found in your repository. Each repair still targets one selected file.</p></details>
+            </div>
+            <div id="liveDetails" hidden><p class="muted">Produck retrieves build logs and files from GitHub. OSV checks proposed packages for known vulnerabilities.</p></div>
             <p id="investigationError" class="inline-error" role="alert" hidden></p>
-            <button class="primary" id="start">Analyze sample failure <span aria-hidden="true">→</span></button>
-          </form>
-        </article>
-        <article class="panel execution">
-          <div class="paneltop"><div><h2>2. Understand what went wrong</h2><p>A plain explanation, followed by the supporting activity.</p></div><span id="runBadge" class="tag">Not started</span></div>
-          <div id="runSummary" class="result-summary" aria-live="polite"><div class="result-icon" aria-hidden="true">?</div><h3>Your explanation will appear here.</h3><p>Click <strong>Try the guided demo</strong> above, or choose a sample and analyze it.</p><p class="field-help">You will see the cause, a proposed fix and your next step.</p></div>
-          <details id="traceDetails" class="activity-details"><summary>Investigation activity &amp; service responses</summary><div id="trace" class="empty compact"><p>No investigation has started.</p></div></details>
+        <div class="run-actions">
+          <div class="run-help"><span id="modeNotice">Sample data only</span>
+            <details id="demoSettings" class="demo-options"><summary>Demo options</summary>
+              <div class="check"><input type="checkbox" id="simulateRecovery" checked><label for="simulateRecovery">Show a simulated service outage and recovery in the activity log</label></div>
+            </details>
+          </div>
+          <button class="primary" id="start"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span id="startLabel">Analyze failure</span></button>
+        </div>
+      </form>
+      <article class="panel execution" id="execution" hidden>
+        <div class="paneltop"><h2><svg class="icon" aria-hidden="true"><use href="#i-pulse"/></svg><span id="resultTitle">Diagnosis</span></h2><span id="runBadge" class="tag"></span></div>
+        <div id="runSummary" class="result-summary" aria-live="polite"></div>
+        <details id="traceDetails" class="activity-details"><summary>Investigation activity &amp; service responses</summary><div id="trace" class="empty compact"><p>No investigation has started.</p></div></details>
         </article>
       </div>
       <div class="columns lower" id="repairReview" hidden>
-        <article class="panel"><div class="paneltop"><div><h2>3. Review the proposed change</h2><p>Green lines are additions. Red lines are removals.</p></div><span class="tag" id="diagTag">Awaiting run</span></div><div id="diagnosis" class="empty compact"><p>The suggested change will appear after an investigation.</p></div><div id="reviewSlot"></div></article>
-        <article class="panel approval-panel"><div class="paneltop"><div><h2>4. Approve &amp; check the build</h2><p>A pull request is a proposed change you can review in GitHub.</p></div></div><div id="approval"><p>Review the proposed change first.</p></div></article>
+        <article class="panel"><div class="paneltop"><div><h2>Review the patch</h2><p>Green lines are additions. Red lines are removals.</p></div><span class="tag" id="diagTag">Awaiting run</span></div><div id="diagnosis" class="empty compact"><p>The suggested change will appear after an investigation.</p></div><div id="reviewSlot"></div></article>
+        <article class="panel approval-panel"><div class="paneltop"><div><h2>Approve &amp; verify</h2><p>A pull request is a proposed change you can review in GitHub.</p></div></div><div id="approval"><p>Review the proposed change first.</p></div></article>
       </div>
       <details class="advanced" id="operationDetails" hidden><summary>Technical evidence <span>Produck calls, transports and downloadable report</span></summary><div id="operationSlot"></div></details>
-      <p class="scope-note">Inspect multiple source and configuration types. Automatic repairs use bounded, evidence-driven rules; complex failures need developer review. A proposed patch is not proof of a passed build.</p>
+      <div class="scope-note"><span><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>You approve every pull request. No automatic merges.</span><button class="text-link" id="viewRealEvidence"><svg class="icon" aria-hidden="true"><use href="#i-pr"/></svg>View a real repair</button></div>
     </section>
 
-    <section id="routes" class="tab" hidden aria-label="Connect services"><article class="panel setup-explainer"><h2>Connect your services for live repairs</h2><p>The guided demo works without setup. To investigate real builds, use your own Produck API key on the backend and connect GitHub in Produck.</p><ol><li>Save your Produck key on the backend, as described in the README.</li><li>Connect your GitHub account in Produck and start its local service if required.</li><li>Run the connection check below. It tests reads; publishing a repair requires separate approval.</li></ol><p>PipelineMedic uses Produck to discover and call GitHub routes, plus OSV to look up known dependency vulnerabilities.</p></article><details class="advanced"><summary>Developer tools <span>Inspect MCP tools and route schemas</span></summary><article class="panel"><div class="paneltop"><h2>Router tools</h2><button class="secondary" id="checkTools">Connect &amp; list tools</button></div><p class="muted">Credentials stay on the backend.</p><pre id="toolsOutput" class="code">No live connection checked.</pre><label for="searchCode">Discovery query</label><textarea id="searchCode" spellcheck="false"></textarea><button id="discover" class="secondary">Search routes</button><pre id="discoverOutput" class="code">No search results yet.</pre></article></details></section>
+    <section id="routes" class="tab" hidden aria-label="Connect services"><article class="panel setup-explainer"><h2>Set up live repairs</h2><ol><li>Save your Produck key on the backend, as described in the README.</li><li>Connect your GitHub account in Produck and start its local service if required.</li><li>Select Check live Produck integration. It tests reads; publishing a repair requires separate approval.</li></ol></article><details class="advanced"><summary>Developer tools <span>Inspect MCP tools and route schemas</span></summary><article class="panel"><div class="paneltop"><h2>Router tools</h2><button class="secondary" id="checkTools">Connect &amp; list tools</button></div><p class="muted">Credentials stay on the backend.</p><pre id="toolsOutput" class="code">No live connection checked.</pre><label for="searchCode">Discovery query</label><textarea id="searchCode" spellcheck="false"></textarea><button id="discover" class="secondary">Search routes</button><pre id="discoverOutput" class="code">No search results yet.</pre></article></details></section>
 
-    <section id="history" class="tab" hidden aria-label="History and recorded results"><div id="showcaseSlot"></div><details class="workspace-stats"><summary>Saved workspace totals</summary><section class="stats" aria-label="Workspace statistics"><article><div><label>Investigations</label><strong id="total">0</strong></div><small>Saved locally</small></article><article><div><label>Proposed fixes</label><strong id="proposals">0</strong></div><small>Not proof of passed CI</small></article><article><div><label>Submitted repairs</label><strong id="submitted">0</strong></div><small>Check each build result</small></article><article class="mode-stat"><div><label>Selected mode</label><strong id="modeStat">Demo</strong></div><small>Demo and live stay separate</small></article></section></details><article class="panel"><div class="paneltop"><div><h2>Your investigation history</h2><p>Saved on this computer across server restarts. These are separate from the recorded example above.</p></div><button id="refresh" class="secondary">Refresh</button></div><div id="historyList" class="empty">No investigations yet.</div></article></section>
-    <footer><span>PipelineMedic AI</span><span>GitHub build diagnosis · Produck integrations · Human-approved repairs</span></footer>
-  </div>
+    <section id="history" class="tab" hidden aria-label="History and recorded results"><div id="showcaseSlot"></div><details class="workspace-stats"><summary>Saved workspace totals</summary><section class="stats" aria-label="Workspace statistics"><article><div><label>Investigations</label><strong id="total">0</strong></div><small>Saved locally</small></article><article><div><label>Proposed fixes</label><strong id="proposals">0</strong></div><small>Not proof of passed CI</small></article><article><div><label>Submitted repairs</label><strong id="submitted">0</strong></div><small>Check each build result</small></article><article class="mode-stat"><div><label>Selected mode</label><strong id="modeStat">Demo</strong></div><small>Demo and live stay separate</small></article></section></details><article class="panel"><div class="paneltop"><div><h2>Your investigation history</h2><p>Saved on this computer. Select a run to reopen its diagnosis.</p></div><button id="refresh" class="secondary">Refresh</button></div><div id="historyList" class="empty">No investigations yet.</div></article></section>
+    <footer><span>PipelineMedic &nbsp; / &nbsp; GitHub Actions</span><a href="https://agentic.tryproduck.com/dashboard" target="_blank" rel="noopener noreferrer">Produck dashboard <svg class="icon" aria-hidden="true"><use href="#i-out"/></svg></a></footer>
 </main>
 <div id="toast" role="status" aria-live="polite"></div>
-<script src="/app.js?v=9-files"></script>
+<script src="/app.js?v=14-workspace"></script>
 </body>
 </html>

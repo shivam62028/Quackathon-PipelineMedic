@@ -711,9 +711,9 @@ async def run_evidence(ident:str):
 async def showcase():
     return {"note":"Reference evidence from earlier repairs, not a fresh live run. Open the links to inspect current GitHub state.","repo":"shivam62028/Quackathon-PipelineMedic",
         "failed_run":"https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/52857215150",
-        "repair_pr":"https://github.com/shivam62028/Quackathon-PipelineMedic/pull/3",
-        "passing_run":"https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/52863579839",
-        "scope":"Missing Python dependency; one requirements.txt change. Merge remains a human decision."}
+        "repair_pr":"https://github.com/shivam62028/Quackathon-PipelineMedic/pull/4",
+        "passing_run":"https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/53067268981",
+        "scope":"Missing Python dependency; one requirements.txt change. A person merged PR #4 into the demo branch after the PR checks passed."}
 
 app.mount("/",StaticFiles(directory=ROOT/"static",html=True),name="static")
 

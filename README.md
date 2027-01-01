@@ -12,17 +12,17 @@ python -m venv .venv
 .venv\Scripts\python -m uvicorn app:app --host 127.0.0.1 --port 8067
 ```
 
-Open http://127.0.0.1:8067. Demo mode needs no API key. Its eleven scenarios cover Python manifests/source, workflow commands, JSON, Dockerfiles, Makefiles, shell scripts and an inspection-only TypeScript failure. The optional HTTP 503 and recovery trace is explicitly simulated.
+Open http://127.0.0.1:8067. Select **Sample build** and click **Analyze failure** to try the demo without an API key. Its eleven scenarios cover Python manifests/source, workflow commands, JSON, Dockerfiles, Makefiles, shell scripts and an inspection-only TypeScript failure. The optional HTTP 503 and recovery trace is explicitly simulated.
 
 ## Live Produck setup
 
 1. Set PRODUCK_API_KEY in the backend environment. Never commit credentials.
 2. Connect GitHub in [Produck Connections](https://agentic.tryproduck.com/dashboard/connections).
 3. Install the Produck plugin and link this computer. The backend finds the `produck` command on PATH or in `~/.produck/bin`. Produck's local service must be running: `Start-PipelineMedic.cmd` starts it in a minimized window if needed, or run `produck daemon` in a separate terminal and leave that open.
-4. Choose **My GitHub repository**, then enter a repository, a failed run ID and a supported relative source/config path. No route code is needed.
+4. Choose **My repository**, then enter a repository, a failed run ID and a supported relative source/config path. No route code is needed.
 5. Review the diff, approve it, then use **Check the repaired build** after the PR opens.
 
-**Check live Produck integration** under Connect services runs real read checks and shows which transport serves each one. `python live_check.py [owner/repo]` does the same from a terminal.
+**Check live Produck integration** under Integrations runs real read checks and shows which transport serves each one. `python live_check.py [owner/repo]` does the same from a terminal.
 
 After editing code, restart the server and run `python readiness_check.py`. This read-only check compares the running backend's startup fingerprint with the files on disk, verifies the multi-format catalog and checks Docker availability. An older server cannot silently appear current. Add `--live` for real Produck read checks, which use credits. Setup checks do not prove a repair PR or passing CI; those require the separate end-to-end workflow below.
 
@@ -49,6 +49,8 @@ After the later changes to transport lookup, truncation and write handling, the 
 | Repair PR, the same one-line change | [PR #3](https://github.com/shivam62028/Quackathon-PipelineMedic/pull/3), left open. The app confirmed that it holds exactly the approved patch |
 | Passing repaired run (pull request) | [Demo CI run 52863579839](https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/52863579839) |
 | Passing repaired run (push) | [Demo CI run 52863573358](https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/52863573358) |
+
+On 2027-01-01, a fresh run of the same failure produced [PR #4](https://github.com/shivam62028/Quackathon-PipelineMedic/pull/4), adding only `httpx==0.29.0` to `requirements.txt`. Both PR checks passed. The owner merged PR #4 into `demo/failing-dependency`; [post-merge Demo CI run 53067268981 passed](https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/53067268981). This merge did not touch `main`. The original failed run is still available as historical evidence.
 
 As before, creating the branch triggered a run on the still-broken commit, which failed as expected: [run 52863562796](https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/52863562796).
 
@@ -151,14 +153,14 @@ Start with [JUDGE_GUIDE.md](JUDGE_GUIDE.md) for the no-key demo, reference PR/CI
 
 Each new investigation includes matching log lines with line numbers, the proposed file scope, dependency advisory results when available, and the distinction between static validation and actual repair-commit CI. Previous live repairs with passed CI can appear as historical context; they never auto-approve or auto-apply a new patch. No confidence percentage is invented.
 
-Run history supports live/simulation filters and survives server restarts. Use `PIPELINEMEDIC_DB` to choose another database path (or `:memory:` for a disposable session). Back up the SQLite database with the server stopped. The database is ignored by Git and is not included in downloaded evidence reports. Historical reference links under History & real results come from the existing README evidence; opening that page does not run a new repair or revalidate GitHub.
+Run history supports live/simulation filters and survives server restarts. Use `PIPELINEMEDIC_DB` to choose another database path (or `:memory:` for a disposable session). Back up the SQLite database with the server stopped. The database is ignored by Git and is not included in downloaded evidence reports. Historical reference links under Run history come from the existing README evidence; opening that page does not run a new repair or revalidate GitHub.
 
 
 ## Optional Docker sandbox
 
 Python dependency proposals can now be checked against selected unittest files in two network-disabled, non-root Docker containers before publication. The app fetches immutable source files through Produck and compares original versus patched requirements with identical tests. Offline wheels are required. The result is separate from full GitHub CI; unavailable/mocked checks never count as passed container execution. See [SANDBOX.md](SANDBOX.md) for setup, resource restrictions, strict publication policy and limitations.
 
-Docker is not installed on the development machine. Actual runtime smoke checks and a live before/after comparison remain pending there; a separate GitHub Actions job will exercise Docker when these changes are pushed. This sandbox is container isolation, not a VM boundary or a public hostile-code service.
+Docker Desktop and the trusted image are installed on the development machine. This restricted agent session cannot access the Docker engine pipe, so a local runtime self-test and live before/after comparison remain unverified here. The published GitHub Actions `sandbox-runtime` job is separate evidence for container smoke tests. This sandbox is container isolation, not a VM boundary or a public hostile-code service.
 
 
 ## Multiple file types: inspection versus repair

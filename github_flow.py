@@ -56,7 +56,8 @@ PROJECT = {
     "branch": "({ref:b.ref,sha:b.object.sha})",
     "write": "({commit:{sha:b.commit.sha}})",
     "pr": "({number:b.number,html_url:b.html_url})",
-    "osv": "({vulns:(b.vulns||[]).map(v=>({id:v.id,summary:v.summary})),next_page_token:b.next_page_token})",
+    "osv": "(b && typeof b==='object' && !Array.isArray(b) && (Array.isArray(b.vulns) || !Object.keys(b).length) ? "
+           "{vulns:(b.vulns||[]).map(v=>({id:v.id,summary:v.summary})),next_page_token:b.next_page_token} : null)",
 }
 PAGE = {"runs": 3, "jobs": 5}  # One workflow run is about 14,000 characters.
 MAX_ITEMS = 100
@@ -71,6 +72,8 @@ class GitHubFlow:
         self.router, self.decode, self.error = router, decode, error
         self.apps, self.on_call = apps, on_call
         self.auth = {}
+        self.read_overrides = set()
+        self.account_matched = False
         self.on_event = on_event
         self.discovery = None
 
@@ -101,14 +104,15 @@ class GitHubFlow:
         except Exception as exc:
             if getattr(exc, "stage", None) != "authorization": raise
             return self.apps.account  # No GitHub account on the hosted side, so nothing can conflict.
-        if login != self.apps.account:
+        if not login or login != self.apps.account:
             raise self.fail(f"Produck's hosted routes use GitHub account {login}, but its app tools use "
                             f"{self.apps.account}. Connect the same account to both.", "authorization")
+        self.account_matched = True
         return login
 
     def transport(self, kind):
         """hosted, app or None. An undiscovered route is tried on the hosted router."""
-        if self.auth.get(kind) != "connect_required":
+        if kind not in self.read_overrides and self.auth.get(kind) != "connect_required":
             return "hosted"
         return "app" if kind in APP_TOOLS and self.apps and self.apps.available else None
 
@@ -156,20 +160,48 @@ class GitHubFlow:
         if via == "app":
             data = await self._app_call(kind, {**(params or {}), **(query or {}), **(body or {})})
         else:
-            data = await self._hosted_call(kind, params, body, query)
-        self._require_complete(kind, data)
+            started = time.monotonic()
+            try:
+                data = await self._hosted_call(kind, params, body, query)
+                self._require_complete(kind, data)
+            except self.error as exc:
+                # A ready route may still return metadata instead of the file, or a
+                # redirect instead of log text. Never retry a write or switch accounts.
+                if (kind not in ("file", "logs") or not self.account_matched
+                        or not self.apps or not self.apps.available
+                        or getattr(exc, "stage", None) not in ("evidence", "redirect")):
+                    raise
+                if self.on_event:
+                    self.on_event({"operation": kind, "route": ROUTES[kind], "transport": "hosted",
+                                   "outcome": "failed", "elapsed_ms": round((time.monotonic()-started)*1000)})
+                self.read_overrides.add(kind)
+                return await self._call(kind, params, body, query)
+        if via == "app":
+            self._require_complete(kind, data)
         if self.on_call:
             self.on_call(kind, "hosted execute · " + ROUTES[kind] if via == "hosted" else "Produck app tool · " + APP_TOOLS[kind])
         return data
 
     def _require_complete(self, kind, data):
         """Check the evidence itself, not only the transport's own truncation flag."""
-        if kind == "file" and isinstance(data, dict) and "content" in data:
-            if data.get("encoding") != "base64" or not isinstance(data["content"], str):
+        if kind == "file":
+            if not isinstance(data, dict) or data.get("encoding") != "base64" or not isinstance(data.get("content"), str):
                 raise self.fail("GitHub did not return the file contents (too large, or not a file).", "evidence")
-            raw = base64.b64decode(data["content"], validate=False)
+            try:
+                raw = base64.b64decode("".join(data["content"].split()), validate=True)
+            except ValueError as exc:
+                raise self.fail("GitHub returned invalid base64 file contents", "evidence") from exc
             if hashlib.sha1(b"blob %d\0" % len(raw) + raw).hexdigest() != data.get("sha"):
                 raise self.fail("File contents do not match their Git SHA; refusing to act on partial data.", "evidence")
+        elif kind == "logs":
+            text = (data.get("logs") or data.get("content")) if isinstance(data, dict) else data
+            if not isinstance(text, str) or not text.strip():
+                raise self.fail("Job logs were not returned as text", "evidence")
+        elif kind == "osv":
+            if (not isinstance(data, dict) or not isinstance(data.get("vulns"), list)
+                    or any(not isinstance(v, dict) or not v.get("id") for v in data["vulns"])
+                    or data.get("next_page_token")):
+                raise self.fail("OSV returned an incomplete advisory list", "evidence")
         elif kind == "write" and not full_sha(((data or {}).get("commit") or {}).get("sha")):
             raise self.fail("The write returned no commit SHA.", "evidence", ambiguous=True)
         elif kind == "pr" and not ((data or {}).get("number") and data.get("html_url")):
@@ -198,10 +230,15 @@ class GitHubFlow:
             why = f": {data['message']}" if data.get("message") else ""
             raise self.fail(f"Provider HTTP {status}{why}", "authorization" if status in (401, 403) else "execution", status >= 500)
         if status >= 300:
-            raise self.fail("Provider returned a redirect; log download is not supported by this router route")
+            raise self.fail("Provider returned a redirect; log download is not supported by this router route", "redirect")
         if data.get("body_truncated"):
             raise self.fail("Produck truncated the provider response; refusing to act on partial data", "evidence", ambiguous=True)
-        return self._one_commit(data.get("body"), ref) if kind == "commit" else data.get("body")
+        payload = data.get("body")
+        # The hosted GitHub connector can wrap the Contents API file object
+        # in a second "content" property. Both shapes must pass the same SHA check.
+        if kind == "file" and isinstance(payload, dict) and isinstance(payload.get("content"), dict):
+            payload = payload["content"]
+        return self._one_commit(payload, ref) if kind == "commit" else payload
 
     def _one_commit(self, body, ref):
         """Unwrap Produck's one-commit list. commit_summary refuses anything that is not one whole commit."""
@@ -257,7 +294,7 @@ class GitHubFlow:
         discovery = self.discovery or await self.discover()
         jobs = await self._pages("jobs", {**scope, "run_id": int(run_id)}, {}, "jobs")
         failed = [j for j in jobs if j.get("conclusion") == "failure"]
-        if not failed: raise self.fail("No failed job found in the selected run", "evidence")
+        if not failed: raise self.fail("No failed job found in the selected run. Choose a failed run from GitHub Actions. To verify a repair, open the original investigation in Run history and check the repaired build.", "evidence")
         job = failed[0]
         logs = await self.call("logs", {**scope, "job_id": job["id"]})
         if isinstance(logs, dict): logs = logs.get("logs") or logs.get("content")
@@ -379,12 +416,14 @@ class GitHubFlow:
         """CI state of the repair commit. Passed requires the workflow that failed to succeed."""
         owner, repo = run["repo"].split("/")
         raw = await self._pages("runs", {"owner": owner, "repo": repo}, {"head_sha": run["pull_request"]["commit"]}, "workflow_runs")
+        if any(r.get("head_sha") != run["pull_request"]["commit"] for r in raw):
+            raise self.fail("GitHub returned workflows without the expected repair commit SHA", "evidence")
         found = [{k: r.get(k) for k in ("id", "name", "event", "status", "conclusion", "html_url")} for r in raw]
         done = [r for r in found if r["status"] == "completed"]
         workflow = run["github_evidence"].get("workflow")
         if any(r["conclusion"] not in ("success", "skipped", "neutral") for r in done):
             state = "failed"
-        elif len(done) == len(found) and any(r["conclusion"] == "success" and workflow in (None, r["name"]) for r in done):
+        elif len(done) == len(found) and any(r["conclusion"] == "success" and workflow and workflow == r["name"] for r in done):
             state = "passed"
         else:
             state = "pending"

@@ -39,8 +39,9 @@ def check_server(base, live=False, repo='shivam62028/Quackathon-PipelineMedic'):
                'Presence only; authentication and provider access require a live read check.')
         if live:
             report = request('/api/produck/preflight', {'repo': repo})
+            failures = [f"{c['name']}: {c['detail']}" for c in report.get('checks', []) if not c['ok']]
             record('Live Produck read checks', bool(report.get('repair_ready')),
-                   'Read-only preflight; this does not prove repair publication or passing CI.')
+                   ' | '.join(failures) or report.get('note') or 'Read-only preflight; this does not prove repair publication or passing CI.')
     except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
         record('Backend request', False, str(exc))
     return {'checks': checks, 'setup_ready': bool(checks) and all(c['state'] == 'passed' for c in checks),

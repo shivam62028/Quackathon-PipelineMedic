@@ -24,7 +24,8 @@ class FlowTests(unittest.TestCase):
                 self.assertTrue(any("SIMULATION: HTTP 503" in t["detail"] for t in result["trace"]))
                 self.assertTrue(any("upstream recovered" in t["detail"] for t in result["trace"]))
     def test_live_missing_bindings_fails(self):
-        with TestClient(app) as c:
+        from unittest.mock import patch
+        with patch.dict("os.environ", {"PRODUCK_API_KEY": ""}), TestClient(app) as c:
             result=c.post("/api/runs",json={"mode":"live","repo":"owner/repo"}).json()
             self.assertEqual(result["status"],"failed")
             self.assertIsNone(result["diagnosis"])

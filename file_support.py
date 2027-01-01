@@ -342,7 +342,7 @@ def diagnose(logs,path,original,packages):
 
 
 DEMOS={
- 'dependency':{'path':'requirements.txt','label':'Missing Python package (requirements.txt)','logs':"ModuleNotFoundError: No module named 'fastapi'",'source':'uvicorn==0.30.0\n','help':'Add an allowlisted missing Python package to a requirements file.'},
+ 'dependency':{'path':'requirements.txt','label':'Missing Python package (requirements.txt)','logs':"ModuleNotFoundError: No module named 'httpx'",'source':'idna==3.22\n','help':'Add an allowlisted missing Python package to a requirements file.'},
  'npm':{'path':'.github/workflows/ci.yml','label':'Incorrect npm command (workflow YAML)','logs':'npm error Unknown command: build','source':'steps:\n  - run: npm build\n','help':'Correct a known build-command mistake in a workflow.'},
  'pytest':{'path':'.github/workflows/ci.yml','label':'Missing pytest command (workflow YAML)','logs':'pytest: command not found','source':'steps:\n  - run: pytest -q\n','help':'Use the Python module entrypoint for pytest.'},
  'pyproject':{'path':'pyproject.toml','label':'Missing Python package (pyproject.toml)','logs':"ModuleNotFoundError: No module named 'httpx'",'source':'[project]\nname = "sample"\nversion = "0.1.0"\ndependencies = [\n    "idna==3.22",\n]\n','help':'Add a reviewed package to a standard [project].dependencies array.'},

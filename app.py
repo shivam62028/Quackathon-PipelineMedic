@@ -304,24 +304,9 @@ def valid_path(p):
 async def file_support():
     return file_capabilities()
 
-async def execute_step(run,router,label,template,ctx,retry=False):
-    start=time.monotonic()
-    try:
-        data=tool_data(await router.call("execute",render_code(template,ctx),retry=retry))
-        trace(run,label,"ok","Router returned a response",round((time.monotonic()-start)*1000))
-        return data
-    except Exception as exc:
-        trace(run,label,"failed",str(exc),round((time.monotonic()-start)*1000))
-        raise
-
 def route_trace(run):
     """Record which Produck transport served each provider call."""
     return lambda kind,via: trace(run,"Provider call: "+kind,"ok",via)
-
-def extract(data,field):
-    if isinstance(data,str): return data
-    if isinstance(data,dict) and isinstance(data.get(field),str): return data[field]
-    raise RouterError(f"Route response must return a string or an object containing {field}. Adjust route code to extract that field.")
 
 @app.get("/api/status")
 async def status():
@@ -344,6 +329,8 @@ async def discover(body:SearchBody):
 
 @app.post("/api/runs")
 async def run_repair(body:RunBody):
+    if any((body.logs_code,body.file_code,body.search_code,body.second_service_code)):
+        raise HTTPException(400,"Custom execution snippets are disabled. Use the built-in investigation.")
     if body.mode not in ("demo","live"): raise HTTPException(400,"Invalid mode")
     if body.scenario not in DEMOS: raise HTTPException(400,"Unknown demo scenario")
     if body.mode=="demo":
@@ -357,7 +344,6 @@ async def run_repair(body:RunBody):
     if body.mode=="live": run["statuses"]=new_statuses()
     async with lock: runs[run["id"]]=run
     checkpoint(run)
-    ctx={"repo":body.repo,"run_id":body.run_id,"file_path":body.file_path}
     try:
         if body.mode=="demo":
             trace(run,"Detect failing pipeline","ok","Simulated fixture; no external API called")
@@ -367,7 +353,7 @@ async def run_repair(body:RunBody):
                 trace(run,"Read CI evidence (attempt 1)","warning","SIMULATION: HTTP 503 from upstream; a read can be retried.")
                 trace(run,"Read CI evidence (attempt 2)","ok","SIMULATION: upstream recovered; fixture retrieved.")
             trace(run,"Read build logs + file","ok","Local demonstration data")
-        elif not body.logs_code and not body.file_code:
+        else:
             async with Produck() as router, ProduckAppTools() as apps:
                 set_status(run["statuses"],"auth","ok","Produck accepted the API key.")
                 flow=GitHubFlow(router,tool_data,RouterError,apps,route_trace(run),lambda event: run.setdefault("provider_calls",[]).append(event))
@@ -387,23 +373,6 @@ async def run_repair(body:RunBody):
                 set_status(run["statuses"],"execution","ok",f"GitHub source/log reads completed; {len(evidence['advisories'])+int(bool(added))} dependency advisory lookups performed.")
                 set_status(run["statuses"],"evidence","ok","Commit SHA, file SHA and contents, logs and advisories arrived whole.")
                 trace(run,"Live source investigation","ok","Real GitHub evidence received; advisory results are listed separately when applicable.")
-        else:
-            if not (body.search_code and body.logs_code and body.file_code and body.second_service_code and body.second_service_name): raise RouterError("Live mode requires discovery code, CI logs, repository file and a verified second-service read route.")
-            trace(run,"Connect hosted MCP","running")
-            async with Produck() as r:
-                trace(run,"Connect hosted MCP","ok","Available tools: "+", ".join(r.tools))
-                started=time.monotonic()
-                discovered=tool_data(await r.call("search",render_code(body.search_code,ctx),retry=True))
-                if not discovered: raise RouterError("Route discovery returned no evidence.")
-                run["discovery_evidence"]=redact(discovered)[:3000]
-                trace(run,"Discover API routes","ok","Search returned route evidence",round((time.monotonic()-started)*1000))
-                logs=extract(await execute_step(run,r,"Get CI failure logs",body.logs_code,ctx,retry=True),"logs")
-                file=extract(await execute_step(run,r,"Read repository file",body.file_code,ctx,retry=True),"content")
-                if body.second_service_code:
-                    if not body.second_service_name: raise RouterError("Name the independent second service.")
-                    ctx["logs"]=redact(logs)[:6000]
-                    evidence=await execute_step(run,r,"Read "+body.second_service_name,body.second_service_code,ctx,retry=True)
-                    run["second_service_evidence"]=redact(evidence)[:3000]
         if len(file)>100_000 or len(logs)>1_000_000: raise RouterError("Input exceeds inspection limits.")
         run["logs"]=redact(logs)[:20000]
         run["diagnosis"]=diagnose(logs,body.file_path,file)
@@ -460,6 +429,8 @@ async def validate_in_sandbox(ident:str, body:SandboxBody):
     except SandboxError as exc: raise HTTPException(400,str(exc))
     if sandbox_lock.locked(): raise HTTPException(409,"A sandbox validation is already running. Wait for it to finish.")
     async with sandbox_lock:
+        if run["status"] != "awaiting approval":
+            raise HTTPException(409,"This proposal changed while waiting for the sandbox. Reload the run.")
         run["sandbox"] = {"state":"running", "patch_digest":patch_digest(run), "selected_paths":body.files}
         checkpoint(run)
         source = None
@@ -500,6 +471,7 @@ async def validate_in_sandbox(ident:str, body:SandboxBody):
 @app.post("/api/runs/{ident}/repair")
 async def approve_repair(ident:str,body:ActionBody):
     run=await get_run(ident)
+    if body.code: raise HTTPException(400,"Custom write snippets are disabled. Use the reviewed patch.")
     if not body.approved: raise HTTPException(400,"Explicit approval is required.")
     if run["mode"]!="live": raise HTTPException(400,"Demo mode never writes externally.")
     async with lock:
@@ -517,14 +489,10 @@ async def approve_repair(ident:str,body:ActionBody):
                 raise HTTPException(409,"This backend requires a passing sandbox comparison for this exact patch before publication.")
         run["status"]="publishing"
         checkpoint(run)
-    # The operator supplies and approves the actual discovered write route.
-    # No automatic retries of external mutations.
-    ctx={"repo":run["repo"],"run_id":run["run_id"],"file_path":run["file_path"],
-         "patched":run["diagnosis"]["patched"],"diff":run["diagnosis"]["diff"],
-         "branch":"pipelinemedic/"+ident,"reason":run["diagnosis"]["reason"]}
+    # Use only the reviewed, persisted patch and the built-in publication flow.
     try:
         async with Produck() as router, ProduckAppTools() as apps:
-            if run.get("github_evidence") and not body.code:
+            if run.get("github_evidence"):
                 flow=GitHubFlow(router,tool_data,RouterError,apps,route_trace(run),lambda event: run.setdefault("provider_calls",[]).append(event))
                 await flow.check_accounts()
                 await flow.discover()
@@ -536,10 +504,7 @@ async def approve_repair(ident:str,body:ActionBody):
                 checkpoint(run)
                 return run
             else:
-                if not body.code: raise RouterError("Custom investigation requires a reviewed publication snippet")
-                data=await execute_step(run,router,"Approved repair PR route",body.code,ctx)
-            run["write_receipt"]=redact(data)[:5000]
-            run["status"]="repair submitted · verify CI"
+                raise RouterError("Missing GitHub evidence. Investigate the failed build again.")
     except Exception as exc:
         unknown=getattr(exc,"ambiguous",False)
         trace(run,"Publication stopped","failed",str(exc))
@@ -580,7 +545,9 @@ async def verify_repair(ident:str):
                 return run
             run["ci"]=await flow.ci_result(run)
     except Exception as exc:
-        set_status(run["statuses"],"ci","unknown",f"CI could not be read: {exc}")
+        run["ci"]={"state":"unknown","runs":[]}
+        run["status"]="repair submitted - CI could not be verified"
+        set_status(run["statuses"],"ci","unknown",f"CI could not be read: {redact(exc)}")
         checkpoint(run)
         raise HTTPException(502,redact(exc))
     state=run["ci"]["state"]
@@ -634,6 +601,7 @@ async def produck_preflight(body:PreflightBody):
                 login=(await flow.call("account")).get("login")
                 if apps.available and login!=apps.account:
                     raise flow.fail(f"Hosted routes use GitHub account {login}, but the app tools use {apps.account}. Connect the same account to both.","authorization")
+                flow.account_matched = bool(login and apps.available and login == apps.account)
                 return "account"
             async def commit():
                 await flow.commit_summary(body.repo,"HEAD"); return "commit"
@@ -648,6 +616,10 @@ async def produck_preflight(body:PreflightBody):
             await read("GitHub Actions read",simple("runs",params=scope,query={"per_page":1}))
             await read("GitHub repository file read",simple("file",params={**scope,"path":"requirements.txt"}))
             await read("OSV dependency advisory lookup",simple("osv",body={"package":{"name":"httpx","ecosystem":"PyPI"},"version":"0.29.0"}))
+            for route in report["routes"]:
+                route["transport"] = flow.transport(route["operation"])
+            if flow.read_overrides:
+                authorize(statuses,flow)
             def failed(stage): return "; ".join(f"{name}: {exc}" for name,exc in failures if getattr(exc,"stage","execution")==stage)
             if failed("authorization") and not missing: set_status(statuses,"authorization","failed",failed("authorization"))
             for stage,good in (("execution",f"{len(served)} provider reads returned real responses."),("evidence","No accepted response was cut or incomplete.")):
@@ -666,6 +638,7 @@ async def produck_repositories():
     try:
         async with Produck() as router, ProduckAppTools() as apps:
             flow=GitHubFlow(router,tool_data,RouterError,apps)
+            await flow.check_accounts()
             await flow.discover()
             return {"simulated":False,"repositories":await flow.repositories(),"limit":5}
     except Exception as exc:raise HTTPException(502,redact(exc))
@@ -676,6 +649,7 @@ async def produck_failed_runs(repo:str):
     try:
         async with Produck() as router, ProduckAppTools() as apps:
             flow=GitHubFlow(router,tool_data,RouterError,apps)
+            await flow.check_accounts()
             await flow.discover()
             return {"simulated":False,"repo":repo,"runs":await flow.failed_runs(repo),"limit":10}
     except Exception as exc:raise HTTPException(502,redact(exc))
@@ -702,6 +676,12 @@ async def run_evidence(ident:str):
     run=await get_run(ident)
     # Deliberately omit raw logs, source files, account inventories and credentials.
     evidence={k:run.get(k) for k in ("id","build_id","repo","run_id","mode","status","created","pull_request","ci","sandbox","provider_calls")}
+    if evidence.get("sandbox"):
+        sandbox=dict(evidence["sandbox"])
+        for phase in ("baseline","patched"):
+            if sandbox.get(phase):
+                sandbox[phase]={k:v for k,v in sandbox[phase].items() if k!="log"}
+        evidence["sandbox"]=sandbox
     evidence["trace"]=run["trace"]
     evidence["counts"]={"provider_operations":len(run.get("provider_calls",[])),"failed_operations":sum(e["outcome"]=="failed" for e in run.get("provider_calls",[]))}
     evidence["note"]="Observed operation attempts, including locally blocked routes; not billed credits. Internal retries may make more requests. Demo traces are simulated. Raw logs and source files are excluded."

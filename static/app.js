@@ -3,7 +3,7 @@ let liveValues={repo:'',runid:'',path:'requirements.txt'};
 let expandedFilesReady=false;
 let demoExamples={dependency:{path:'requirements.txt',help:'Add an allowlisted missing package to the sample dependency list.'},npm:{path:'.github/workflows/ci.yml',help:'Correct the sample npm command.'},pytest:{path:'.github/workflows/ci.yml',help:'Correct the sample pytest entrypoint.'}};
 const sampleLogs={
- dependency:['python -m pytest','Collecting tests/test_api.py','Traceback (most recent call last):','  File "tests/test_api.py", line 1','    from fastapi import FastAPI',"ModuleNotFoundError: No module named 'fastapi'"],
+ dependency:['python -m pytest','Collecting tests/test_api.py','Traceback (most recent call last):','  File "tests/test_api.py", line 1','    import httpx',"ModuleNotFoundError: No module named 'httpx'"],
  npm:['npm build','Running the build step','npm error Unknown command: build'],
  pytest:['pytest -q','Starting test suite','pytest: command not found'],
  pyproject:['python -m pytest','Loading project dependencies from pyproject.toml','  import httpx',"ModuleNotFoundError: No module named 'httpx'"],
@@ -122,6 +122,15 @@ function connectionLabel(){
  if(mode==='live')$('modeNotice').textContent=backendStatus.key_configured?'Uses live Produck calls. You approve each pull request.':'Set up your Produck key in Integrations before analyzing a live build.';
 
 }
+function clearInvestigation(){
+ current=null;
+ $('execution').hidden=$('repairReview').hidden=$('operationDetails').hidden=true;
+ $('traceDetails').open=false;
+ $('investigationError').hidden=true;
+}
+function showUpdatedRun(previous,updated){
+ if(current===previous)render(updated);
+}
 function selectMode(next){
  if(investigating)return;
  const changed=next!==mode;
@@ -136,9 +145,7 @@ function selectMode(next){
  $('modeNotice').textContent=mode==='demo'?'Simulated run. No changes to GitHub.':'Real service calls through Produck. A repair is published only after you review and approve it.';
  $('startLabel').textContent=mode==='demo'?'Analyze failure':'Analyze GitHub run';$('investigationError').hidden=true;connectionLabel();
  if(changed){
-  current=null;
-  $('execution').hidden=$('repairReview').hidden=$('operationDetails').hidden=true;
-  $('traceDetails').open=false;
+  clearInvestigation();
   if(mode==='demo')previewLog();
  }
 }
@@ -159,12 +166,15 @@ function render(run){current=run;$('execution').hidden=false;$('resultTitle').te
   const lab=el('label','I reviewed the diff and authorize one isolated repair branch, commit and pull request.');lab.htmlFor='ack';
   const c=el('div','','check');c.append(check,lab);a.append(c);
   const b=el('button','Approve & open GitHub pull request','primary');b.id='approveRepair';
-  b.onclick=async()=>{if(!check.checked)return toast('Review the diff and check approval first.');b.disabled=true;try{render(await api('/api/runs/'+run.id+'/repair',{approved:true}));refresh()}catch(e){toast(e.message);b.disabled=false}};
+  b.onclick=async()=>{if(!check.checked)return toast('Review the diff and check approval first.');b.disabled=true;try{showUpdatedRun(run,await api('/api/runs/'+run.id+'/repair',{approved:true}));refresh()}catch(e){toast(e.message);b.disabled=false}};
   a.append(b);
  }
  else a.append(el('div',run.status,'notice'));if(run.pull_request?.commit){
   const pr=el('a','Repair PR #'+run.pull_request.number);pr.href=run.pull_request.url;pr.target='_blank';pr.rel='noopener noreferrer';a.append(pr);
-  const v=el('button','Check the repaired build','secondary');v.onclick=async()=>{v.disabled=true;try{render(await api('/api/runs/'+run.id+'/verify',{}));refresh()}catch(e){toast(e.message);v.disabled=false}};a.append(v);
+  const v=el('button','Check the repaired build','secondary');v.onclick=async()=>{v.disabled=true;try{showUpdatedRun(run,await api('/api/runs/'+run.id+'/verify',{}));refresh()}catch(e){
+   toast(e.message);v.disabled=false;
+   try{showUpdatedRun(run,await api('/api/runs/'+run.id))}catch{if(current===run)clearInvestigation()}
+  }};a.append(v);
   for(const r of run.ci?.runs||[]){const l=el('a',r.name+' ('+r.event+'): '+(r.conclusion||r.status),'notice');l.href=r.html_url;l.target='_blank';l.rel='noopener noreferrer';a.append(l)}
  }
  if(run.write_receipt)a.append(el('pre',run.write_receipt,'code'));
@@ -186,7 +196,7 @@ $('runForm').onsubmit=async event=>{
  if(mode==='live'&&!expandedFilesReady&&$('path').value!=='requirements.txt'&&!/^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/.test($('path').value)){$('investigationError').textContent='Restart the backend and refresh before using the expanded file types.';$('investigationError').hidden=false;return;}
  if(mode==='demo')$('graph').querySelector('.job.failed').click();
  investigating=true;$('execution').hidden=false;$('resultTitle').textContent='Diagnosis';$('runBadge').className='tag';
- const controls=[$('start'),$('scenario'),...document.querySelectorAll('.mode')];controls.forEach(c=>c.disabled=true);
+ const controls=[$('start'),$('scenario'),$('simulateRecovery'),...document.querySelectorAll('.mode'),...(mode==='live'?[$('repo'),$('runid'),$('path'),repoPick,runPick]:[])];controls.forEach(c=>c.disabled=true);
  $('startLabel').textContent=mode==='demo'?'Analyzing the sample…':'Reading the failed build…';$('investigationError').hidden=true;$('repairReview').hidden=true;$('operationDetails').hidden=true;
  current=null;$('runBadge').textContent='Investigating';$('runSummary').replaceChildren(el('h3','Reading the failure…'),el('p',mode==='demo'?'Using local sample logs. No external services are called.':'Reading evidence through Produck. This can take a little time.','muted'));$('trace').replaceChildren();
  try{
@@ -285,7 +295,7 @@ const runPick=document.createElement('select');runPick.setAttribute('aria-label'
 const catalogStatus=el('p','Browse up to 5 repositories and 10 failed runs through Produck.','muted');
 repoLoad.onclick=async()=>{repoLoad.disabled=true;try{const r=await api('/api/produck/repositories');repoPick.replaceChildren(new Option('Choose a repository',''));for(const item of r.repositories)repoPick.add(new Option(item.name,item.name));repoPick.hidden=false;catalogStatus.textContent=r.repositories.length+' repositories received through Produck.';}catch(e){catalogStatus.textContent=e.message}finally{repoLoad.disabled=false}};
 repoPick.onchange=()=>{if(repoPick.value){$('repo').value=repoPick.value;runPick.hidden=true;}};
-runsLoad.onclick=async()=>{runsLoad.disabled=true;try{const r=await api('/api/produck/failed-runs?repo='+encodeURIComponent($('repo').value));runPick.replaceChildren(new Option('Choose a failed run',''));for(const item of r.runs)runPick.add(new Option((item.name||'Workflow')+' #'+item.id+' / '+item.head_branch,item.id));runPick.hidden=!r.runs.length;catalogStatus.textContent=r.runs.length?r.runs.length+' failed runs received through Produck.':'No failed runs found in this query.';}catch(e){catalogStatus.textContent=e.message}finally{runsLoad.disabled=false}};
+runsLoad.onclick=async()=>{runsLoad.disabled=true;const repo=$('repo').value;try{const r=await api('/api/produck/failed-runs?repo='+encodeURIComponent(repo));if(repo!==$('repo').value)return;runPick.replaceChildren(new Option('Choose a failed run',''));for(const item of r.runs)runPick.add(new Option((item.name||'Workflow')+' #'+item.id+' / '+item.head_branch,item.id));runPick.hidden=!r.runs.length;catalogStatus.textContent=r.runs.length?r.runs.length+' failed runs received through Produck.':'No failed runs found in this query.';}catch(e){catalogStatus.textContent=e.message}finally{runsLoad.disabled=false}};
 runPick.onchange=()=>{if(runPick.value)$('runid').value=runPick.value};
 function attachPicker(id,button,picker,help){
  const input=$(id);
@@ -304,6 +314,12 @@ liveCatalog.append(catalogStatus);
 $('liveDetails').prepend(liveCatalog);
 $('repo').addEventListener('input',()=>{repoPick.hidden=runPick.hidden=true;$('runid').value=''});
 repoPick.addEventListener('change',()=>{$('runid').value=''});
+for(const field of [repoPick,runPick,$('simulateRecovery')])field.addEventListener('change',clearInvestigation);
+for(const id of ['repo','runid','path'])$(id).addEventListener('input',()=>{
+ clearInvestigation();
+ if(id==='repo'){runPick.hidden=true;repoPick.value='';catalogStatus.textContent='Load failed runs for this repository.'}
+ if(id!=='path')runPick.value='';
+});
 
 
 const auditPanel=el('article','','panel routepanel');auditPanel.append(el('h2','Dependency advisory audit'),el('p','Read requirements.txt from GitHub through Produck and check up to 10 exact package versions with OSV.','muted'));
@@ -357,7 +373,7 @@ render=function(run){
  renderWithReview(run);$('repairReview').hidden=false;$('operationDetails').hidden=false;
  const summary=$('runSummary');summary.replaceChildren();
  summary.append(el('p',run.repo+' #'+run.run_id+' / '+run.file_path,'result-source'));
- const stopped=run.status==='failed'||run.status.includes('unknown')||run.status.includes('publication failed');
+ const stopped=run.status==='failed'||run.status.includes('unknown')||run.status.includes('publication failed')||run.status.includes('contents not verified');
  if(stopped){
   summary.append(el('h3','This investigation needs attention.'),el('p',run.trace.filter(t=>t.status==='failed').at(-1)?.detail||run.status,'inline-error'),el('p','Open the activity below for the failing step. Resolve it before publishing a repair.','muted'));$('traceDetails').open=true;return;
  }
@@ -365,7 +381,7 @@ render=function(run){
  const titles={'Missing Python dependency':'A required Python package is missing.','Incorrect build command':'The build command is incorrect.','Incorrect test entrypoint':'The test command could not be found.'};
  summary.append(el('h3',titles[run.diagnosis.category]||run.diagnosis.category),el('p',run.diagnosis.reason,'muted'));
  const next=el('div','','next-action');
- if(run.pull_request?.commit){next.append(el('strong',run.ci?.state==='passed'?'The repaired build passed. Review the pull request before merging.':run.ci?.state==='failed'?'The repaired build still failed. It needs further investigation.':'The pull request is open. Next, check the build on its repair commit.'));}
+ if(run.pull_request?.commit){next.append(el('strong',run.ci?.state==='passed'?'The repaired build passed. See GitHub for the current merge status.':run.ci?.state==='failed'?'The repaired build still failed. It needs further investigation.':'Check the build on the repair commit and review the pull request on GitHub.'));}
  else {next.append(el('p',run.mode==='demo'?'The proposed change is ready to review. The sample leaves your repository untouched.':'Review the patch before opening a pull request.'));}
  const go=el('button',run.pull_request?.commit?'View the pull request & build result':'Review the proposed change','secondary');go.onclick=()=>moveTo('repairReview');next.append(go);summary.append(next);
 };
@@ -393,11 +409,11 @@ render=function(run){
  setup.onclick=async()=>{setup.disabled=true;try{const result=await api('/api/sandbox/status');setupOutput.textContent=result.message+(result.required?' Sandbox pass is required for publication.':' Sandbox is optional on this backend.');}catch(error){setupOutput.textContent=error.message+' Restart the backend if the sandbox endpoint is not available.';}finally{setup.disabled=false}};
  sandboxBody.append(setup,setupOutput);
  if(run.status==='awaiting approval'){
-  const paths=el('textarea');paths.value=(checked?.selected_paths||['tests/test_url.py']).join('\n');paths.setAttribute('aria-label','Python files to include in sandbox');paths.spellcheck=false;
+  const paths=el('textarea');paths.value=(checked?.selected_paths||[run.mode==='demo'?'tests/test_import.py':'tests/test_url.py']).join('\n');paths.setAttribute('aria-label','Python files to include in sandbox');paths.spellcheck=false;
   if(run.mode==='live'){sandboxBody.append(el('p','Include test and supporting Python files from the failed commit, one path per line (up to 11). At least one tests/test*.py is required. Other repository files are not included.','field-help'),paths);}
   else sandboxBody.append(el('p','Demo uses a generated import test. If Docker runs it, that is real container execution on synthetic input, not real GitHub CI.','field-help'));
   const validate=el('button',state==='not_run'?'Run isolated test comparison':'Run sandbox comparison again','secondary');validate.type='button';
-  validate.onclick=async()=>{validate.disabled=true;setupOutput.textContent='Checking Docker, loading the snapshot and comparing selected tests…';const approve=$('approveRepair');if(approve)approve.disabled=true;try{render(await api('/api/runs/'+encodeURIComponent(run.id)+'/sandbox',{files:paths.value.split(/\r?\n/).map(p=>p.trim()).filter(Boolean)}));}catch(error){setupOutput.textContent=error.message;}finally{validate.disabled=false;const button=$('approveRepair');if(button)button.disabled=(!['not_run','unavailable','passed'].includes(current?.sandbox?.state||'not_run'))||(!!backendStatus?.sandbox_required&&current?.sandbox?.state!=='passed');}};
+  validate.onclick=async()=>{validate.disabled=true;setupOutput.textContent='Checking Docker, loading the snapshot and comparing selected tests…';const approve=$('approveRepair');if(approve)approve.disabled=true;try{showUpdatedRun(run,await api('/api/runs/'+encodeURIComponent(run.id)+'/sandbox',{files:paths.value.split(/\r?\n/).map(p=>p.trim()).filter(Boolean)}));}catch(error){setupOutput.textContent=error.message;}finally{validate.disabled=false;const button=$('approveRepair');if(button)button.disabled=(!['not_run','unavailable','passed'].includes(current?.sandbox?.state||'not_run'))||(!!backendStatus?.sandbox_required&&current?.sandbox?.state!=='passed');}};
   sandboxBody.append(validate);
  }
  if(run.mode==='live'&&run.status==='awaiting approval'){

@@ -97,9 +97,9 @@ class RoutingTests(unittest.TestCase):
             asyncio.run(flow.call("jobs", {}))
 
     def test_app_tool_payloads_are_normalised_to_github_shapes(self):
-        apps = fake_apps({"content": {"sha": "s", "encoding": "base64"}}, {"details": "log text"})
+        apps = fake_apps({"content": {"sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", "encoding": "base64", "content": ""}}, {"details": "log text"})
         flow = flow_with({"file": "connect_required", "logs": "connect_required"}, apps)
-        self.assertEqual(asyncio.run(flow.call("file", {"path": "requirements.txt"}))["sha"], "s")
+        self.assertEqual(asyncio.run(flow.call("file", {"path": "requirements.txt"}))["sha"], "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
         self.assertEqual(asyncio.run(flow.call("logs", {"job_id": 1})), "log text")
 
     def test_write_is_refused_when_repair_branch_is_not_confirmed(self):
@@ -174,7 +174,7 @@ class RepairEvidenceTests(unittest.TestCase):
         def verdict(*runs):
             flow = flow_with({})
             flow.call = AsyncMock(return_value={"workflow_runs": [
-                {"name": n, "status": s, "conclusion": c, "html_url": "u", "id": 1, "event": "push"} for n, s, c in runs]})
+                {"head_sha": "b", "name": n, "status": s, "conclusion": c, "html_url": "u", "id": 1, "event": "push"} for n, s, c in runs]})
             return asyncio.run(flow.ci_result(run))["state"]
         self.assertEqual(verdict(), "pending")
         self.assertEqual(verdict(("Demo CI", "in_progress", None)), "pending")

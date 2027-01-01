@@ -50,7 +50,7 @@ After the later changes to transport lookup, truncation and write handling, the 
 | Passing repaired run (pull request) | [Demo CI run 52863579839](https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/52863579839) |
 | Passing repaired run (push) | [Demo CI run 52863573358](https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/52863573358) |
 
-On 2027-01-01, a fresh run of the same failure produced [PR #4](https://github.com/shivam62028/Quackathon-PipelineMedic/pull/4), adding only `httpx==0.29.0` to `requirements.txt`. Both PR checks passed. The owner merged PR #4 into `demo/failing-dependency`; [post-merge Demo CI run 53067268981 passed](https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/53067268981). This merge did not touch `main`. The original failed run is still available as historical evidence.
+On 2027-01-01, a fresh run of the same failure produced [PR #4](https://github.com/shivam62028/Quackathon-PipelineMedic/pull/4), adding only `httpx==0.29.0` to `requirements.txt`. Both checks passed on the repair commit ([push](https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/53066836168) and [pull request](https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/53066842848)). The owner merged PR #4 into `demo/failing-dependency`; [post-merge Demo CI run 53067268981 passed](https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/53067268981). This merge did not touch `main`. You can inspect the original failed run again. The demo branch already contains the fix, so publication from that stale run should stop. Use a fresh failure to publish another repair.
 
 As before, creating the branch triggered a run on the still-broken commit, which failed as expected: [run 52863562796](https://github.com/shivam62028/Quackathon-PipelineMedic/actions/runs/52863562796).
 
@@ -83,7 +83,7 @@ A live run never falls back to fixtures; it stops with an error. The main CI wor
 - Repairs need the linked Produck plugin while the hosted routes stay unbound. With only an API key, a live run stops with an error that names the unbound route.
 - Produck cuts results at 50,000 characters. Lists are read in small pages, but a job log cannot be paged, so a longer one stops the run instead of being diagnosed from partial text.
 - Automatic repairs are evidence-triggered and format-specific. General runtime/logic fixes still need developer review. See the file-support table below.
-- No submission video has been produced.
+- The demo recording is supplied separately with the submission.
 
 ## Hackathon alignment
 
@@ -91,7 +91,7 @@ PipelineMedic targets the kickoff deck's useful end-to-end product, multi-servic
 
 ## Built-in repair adapter
 
-For each operation the adapter asks Produck `search` for the route's `auth_status`, then picks a transport:
+PipelineMedic uses Produck `search` to discover each route and its authorization status. Bindings vary by account. The table shows an example configuration.
 
 | Operation | Hosted `auth_status` | Transport used |
 | --- | --- | --- |
@@ -100,10 +100,10 @@ For each operation the adapter asks Produck `search` for the route's `auth_statu
 | Connected account, commit details, repair scope comparison | ready | hosted `execute` |
 | Find a PR by its branch, after a lost response | public | hosted `execute` |
 | Actions runs, jobs, job logs | connect_required | Produck app tools |
-| File at the run commit | connect_required | Produck app tools |
-| Create branch, commit file, open PR | connect_required | Produck app tools |
+| File at the run commit | ready or connect_required | hosted `execute` or connected GitHub app tool |
+| Create branch, commit file, open PR | varies by route | hosted `execute` or connected GitHub app tool |
 
-If Produck later binds the remaining routes, they move to hosted `execute` without a code change. The hosted job-log route is untested and may return a redirect, which stops the run with an error.
+When the hosted file route returns a wrapped GitHub file, PipelineMedic extracts the inner object and validates its Git blob SHA. If file or log evidence is incomplete or redirected, it can try a second read through a matching connected account. Write requests are never replayed automatically.
 
 Produck app tools are served by Produck's own local MCP server (`produck mcp`, from the plugin). They use the same connected GitHub account. PipelineMedic never sees a GitHub token.
 
@@ -131,7 +131,7 @@ This is a route-binding gap in Produck's hosted router, not a GitHub permission 
 - Every operation in GitHub's REST description was looked up with `getRoute`. For this connected account 10 managed routes are `ready`, all of them GET, and 1,262 are `connect_required`.
 - The same connected account reads Actions runs, job logs and file contents, and creates branches, commits and PRs, through Produck's app tools.
 
-The hosted `actions/runs` route was called again on 2026-12-31 after these changes and still returned HTTP 401. Nothing in this repository fixes that; the app tools work around it.
+Route availability changes over time. Run **Check live Produck integration** to see current results for your connected account.
 
 Produck's dashboard also offers a custom service connection with a bearer token. It has not been tested here.
 
@@ -160,7 +160,7 @@ Run history supports live/simulation filters and survives server restarts. Use `
 
 Python dependency proposals can now be checked against selected unittest files in two network-disabled, non-root Docker containers before publication. The app fetches immutable source files through Produck and compares original versus patched requirements with identical tests. Offline wheels are required. The result is separate from full GitHub CI; unavailable/mocked checks never count as passed container execution. See [SANDBOX.md](SANDBOX.md) for setup, resource restrictions, strict publication policy and limitations.
 
-Docker Desktop and the trusted image are installed on the development machine. This restricted agent session cannot access the Docker engine pipe, so a local runtime self-test and live before/after comparison remain unverified here. The published GitHub Actions `sandbox-runtime` job is separate evidence for container smoke tests. This sandbox is container isolation, not a VM boundary or a public hostile-code service.
+The default sample matches the offline wheel set in [SANDBOX.md](SANDBOX.md). It runs a synthetic import test. For live checks choose the actual test paths from the failed commit. A passing sandbox comparison only covers those tests. Use GitHub Actions to verify the full build.
 
 
 ## Multiple file types: inspection versus repair

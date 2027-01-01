@@ -235,7 +235,7 @@ class EvidenceTests(unittest.TestCase):
 
     def test_ci_runs_are_read_in_small_pages_until_complete(self):
         def run(i, conclusion="success"):
-            return {"id": i, "name": "CI", "event": "push", "status": "completed", "conclusion": conclusion, "html_url": "u"}
+            return {"id": i, "head_sha": FIX, "name": "CI", "event": "push", "status": "completed", "conclusion": conclusion, "html_url": "u"}
         flow = scripted({"runs": [{"total_count": 3, "workflow_runs": [run(1), run(2)]},
                                   {"total_count": 3, "workflow_runs": [run(3, "failure")]}]})
         result = asyncio.run(flow.ci_result({**a_run(), "pull_request": {"commit": FIX}}))

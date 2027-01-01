@@ -153,6 +153,11 @@ function moveTo(id){const target=$(id);target.scrollIntoView({behavior:window.ma
 document.querySelectorAll('.mode').forEach(button=>button.onclick=()=>selectMode(button.dataset.mode));
 $('viewRealEvidence').onclick=()=>{tab('history');moveTo('showcaseSlot');};
 
+function sourceNotice(run){
+ if(run.source_notice)return run.source_notice;
+ if(run.status.includes('publication failed')&&run.trace.at(-1)?.detail?.startsWith('Source file changed;'))
+  return 'The file changed since this build. No new PR was created. Analyze the run again to check whether the fix is already present.';
+}
 function render(run){current=run;$('execution').hidden=false;$('resultTitle').textContent='Diagnosis';$('runBadge').className='tag';$('runBadge').textContent=run.mode==='demo'?'Simulated result':run.status;let t=$('trace');t.className='timeline';t.replaceChildren();if(run.statuses)t.append(statusList(run.statuses));for(const s of run.trace){let row=el('div','', 'step '+s.status),bullet=el('div',s.status==='failed'?'×':s.status==='ok'?'✓':'•','bullet'),info=el('div','');info.append(el('b',s.stage),el('small',s.detail));row.append(bullet,info,el('div',s.elapsed_ms==null?s.time:s.elapsed_ms+' ms','time'));t.append(row)}
  const d=$('diagnosis');d.className='';d.replaceChildren();$('diagTag').textContent=run.diagnosis?.eligible?'PATCH READY':'NO PATCH';if(run.diagnosis){d.append(el('p',run.file_path,'result-source'));if(run.diagnosis.diff){const p=el('pre','','code');run.diagnosis.diff.split('\n').forEach(l=>p.append(el('span',l,'diffline '+(l.startsWith('+')?'plus':l.startsWith('-')?'minus':''))));d.append(p)}}
  if(run.diagnosis?.inspection){const info=run.diagnosis.inspection;d.append(el('p',info.syntax==='not_checked'?'No syntax check for this format.':(info.parser||info.kind)+' syntax check: '+info.syntax,'notice'));if(info.line)d.append(el('p','Parser location: line '+info.line+(info.column?', column '+info.column:''),'muted'));if(run.diagnosis.suggested_targets?.length)d.append(el('p','Suggested next files: '+run.diagnosis.suggested_targets.join(', '),'muted'));}
@@ -160,6 +165,15 @@ function render(run){current=run;$('execution').hidden=false;$('resultTitle').te
  for(const [key,label] of [['discovery_evidence','Produck route discovery (technical)'],['second_service_evidence','Dependency advisory responses (technical)']]){if(run[key]){const details=el('details');details.append(el('summary',label),el('pre',run[key],'code'));d.append(details);}}
 
  let a=$('approval');a.replaceChildren();if(run.mode!=='live'&&!run.diagnosis?.eligible){a.append(el('h3','No patch to approve'),el('p','Review the log with a developer. This sample leaves the source unchanged.','muted'));return}if(run.mode!=='live'){a.append(el('h3','The demo ends with a proposed fix.'),el('p','This sample did not change a repository or run a real build. In live mode, you approve a pull request here, then check the build on its repair commit.','muted'));const proof=el('button','See a recorded repair on GitHub','secondary');proof.onclick=()=>{tab('history');moveTo('showcaseSlot')};a.append(proof);return}
+ const notice=sourceNotice(run);
+ if(notice){
+  $('diagTag').textContent='HISTORICAL PATCH';
+  $('runBadge').textContent=run.source_notice?run.status:'Source changed';
+  const link=el('a','View GitHub Actions','secondary');
+  link.href='https://github.com/'+run.repo+'/actions';link.target='_blank';link.rel='noopener noreferrer';
+  a.append(el('p',notice,'notice'),link);
+  return;
+ }
  if(run.status==='awaiting approval'){
   a.append(el('div','Static validation passed. Actual CI tests must still run after publication.','notice'));
   const check=document.createElement('input');check.type='checkbox';check.id='ack';
@@ -373,6 +387,10 @@ render=function(run){
  renderWithReview(run);$('repairReview').hidden=false;$('operationDetails').hidden=false;
  const summary=$('runSummary');summary.replaceChildren();
  summary.append(el('p',run.repo+' #'+run.run_id+' / '+run.file_path,'result-source'));
+ if(sourceNotice(run)){
+  summary.append(el('h3',run.status==='patch already applied'?'This fix is already on the branch.':'The file changed after this build.'),el('p',sourceNotice(run),'muted'));
+  return;
+ }
  const stopped=run.status==='failed'||run.status.includes('unknown')||run.status.includes('publication failed')||run.status.includes('contents not verified');
  if(stopped){
   summary.append(el('h3','This investigation needs attention.'),el('p',run.trace.filter(t=>t.status==='failed').at(-1)?.detail||run.status,'inline-error'),el('p','Open the activity below for the failing step. Resolve it before publishing a repair.','muted'));$('traceDetails').open=true;return;

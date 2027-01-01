@@ -179,7 +179,7 @@ class GitHubFlow:
         if via == "app":
             self._require_complete(kind, data)
         if self.on_call:
-            self.on_call(kind, "hosted execute · " + ROUTES[kind] if via == "hosted" else "Produck app tool · " + APP_TOOLS[kind])
+            self.on_call(kind, "hosted execute Â· " + ROUTES[kind] if via == "hosted" else "Produck app tool Â· " + APP_TOOLS[kind])
         return data
 
     def _require_complete(self, kind, data):
@@ -348,13 +348,27 @@ class GitHubFlow:
             raise self.fail(f"Outcome unknown: {label} was sent, but no usable response came back ({exc}) and GitHub does not "
                             f"confirm it. Inspect branch {branch} before trying again.", "publication", ambiguous=True) from exc
 
-    async def publish(self, run):
+    async def check_source(self, run):
         owner, repo = run["repo"].split("/")
         scope = {"owner": owner, "repo": repo}
         e = run["github_evidence"]
         current = await self.call("file", {**scope, "path": run["file_path"]}, query={"ref": e["head_branch"]})
         if current.get("sha") != e["sha"]:
-            raise self.fail("Source file changed; inspect a fresh run before publishing", "publication")
+            patch = (run.get("diagnosis") or {}).get("patched")
+            applied = (isinstance(patch, str) and isinstance(current.get("content"), str)
+                       and base64.b64decode(current["content"]) == patch.encode())
+            target = f"{run['file_path']} on {e['head_branch']}"
+            message = (f"{target} already matches this patch. Check the latest build in GitHub Actions."
+                       if applied else f"{target} changed after this run. Select a newer failed run on that branch.")
+            exc = self.fail(message + " No branch or pull request was created.", "publication")
+            exc.source_state = "patch already applied" if applied else "source changed"
+            raise exc
+
+    async def publish(self, run):
+        await self.check_source(run)
+        owner, repo = run["repo"].split("/")
+        scope = {"owner": owner, "repo": repo}
+        e = run["github_evidence"]
         branch = "pipelinemedic/" + run["id"]
         title = "fix(ci): " + run["diagnosis"]["category"]
 

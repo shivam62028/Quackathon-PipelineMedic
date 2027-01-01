@@ -327,6 +327,14 @@ async def discover(body:SearchBody):
             return {"result":redact(json.dumps(tool_data(result),ensure_ascii=False))}
     except Exception as exc: raise HTTPException(502,redact(exc))
 
+def record_source_change(run,exc):
+    run["status"]=exc.source_state
+    run["source_notice"]=redact(exc)
+    run["diagnosis"]["eligible"]=False
+    trace(run,"Compare current branch","warning",str(exc))
+    set_status(run["statuses"],"publication","not_run",str(exc))
+
+
 @app.post("/api/runs")
 async def run_repair(body:RunBody):
     if any((body.logs_code,body.file_code,body.search_code,body.second_service_code)):
@@ -364,7 +372,8 @@ async def run_repair(body:RunBody):
                 evidence=await flow.investigate(body.repo,body.run_id,body.file_path)
                 evidence["commit"]=await flow.commit_summary(body.repo,evidence["head_sha"])
                 # OSV must cover the version the patch adds, not only versions already pinned.
-                added=diagnose(evidence["logs"],body.file_path,evidence["content"])["added"]
+                proposal=diagnose(evidence["logs"],body.file_path,evidence["content"])
+                added=proposal["added"]
                 if added: run["dependency_check"]=await flow.advisories(added["name"],added["version"])
                 run["github_evidence"]={k:v for k,v in evidence.items() if k not in ("logs","content")}
                 run["discovery_evidence"]=redact(evidence["discovery"])[:3000]
@@ -372,6 +381,9 @@ async def run_repair(body:RunBody):
                 logs,file=evidence["logs"],evidence["content"]
                 set_status(run["statuses"],"execution","ok",f"GitHub source/log reads completed; {len(evidence['advisories'])+int(bool(added))} dependency advisory lookups performed.")
                 set_status(run["statuses"],"evidence","ok","Commit SHA, file SHA and contents, logs and advisories arrived whole.")
+                if proposal["eligible"]:
+                    run["diagnosis"]=proposal
+                    await flow.check_source(run)
                 trace(run,"Live source investigation","ok","Real GitHub evidence received; advisory results are listed separately when applicable.")
         if len(file)>100_000 or len(logs)>1_000_000: raise RouterError("Input exceeds inspection limits.")
         run["logs"]=redact(logs)[:20000]
@@ -394,6 +406,11 @@ async def run_repair(body:RunBody):
             trace(run,"Escalate","warning",run["diagnosis"]["reason"])
             run["status"]="needs developer"
     except Exception as exc:
+        if getattr(exc,"source_state",None):
+            record_source_change(run,exc)
+            run["review"]=review_evidence(run,logs)
+            checkpoint(run)
+            return run
         run["status"]="failed"; trace(run,"Run stopped","failed",str(exc))
         if "statuses" in run: record_failure(run["statuses"],exc)
     if run.get("diagnosis"):run["review"]=review_evidence(run,logs)
@@ -506,6 +523,10 @@ async def approve_repair(ident:str,body:ActionBody):
             else:
                 raise RouterError("Missing GitHub evidence. Investigate the failed build again.")
     except Exception as exc:
+        if getattr(exc,"source_state",None):
+            record_source_change(run,exc)
+            checkpoint(run)
+            return run
         unknown=getattr(exc,"ambiguous",False)
         trace(run,"Publication stopped","failed",str(exc))
         run["status"]="publication outcome unknown · inspect remote state" if unknown else "publication failed · inspect remote state"

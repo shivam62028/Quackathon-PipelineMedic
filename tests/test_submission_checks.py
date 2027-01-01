@@ -11,6 +11,18 @@ from app import RouterError
 
 
 class LiveEvidenceTests(unittest.TestCase):
+    def test_changed_source_stops_before_writes_and_explains_why(self):
+        from tests.test_transport_evidence import a_run, scripted, PATCHED
+        for content, state in [(PATCHED, "patch already applied"), ("other\n", "source changed")]:
+            run = dict(a_run(), trace=[], statuses=app.new_statuses())
+            flow = scripted({"file": [blob(content)]})
+            with self.assertRaises(RouterError) as caught:
+                asyncio.run(flow.publish(run))
+            app.record_source_change(run, caught.exception)
+            self.assertEqual(run["status"], state)
+            self.assertFalse(run["diagnosis"]["eligible"])
+            self.assertEqual([c[0] for c in flow.seen], ["file"])
+
     def test_nested_hosted_file_checks_inner_sha(self):
         good = blob("idna==3.22\n")
         for payload in (good, {"content": good, "encoding": None, "sha": None}):
